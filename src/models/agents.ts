@@ -1,0 +1,223 @@
+import { getDb } from '../core/db.js';
+import { uid, now, jsonGet, jsonSet } from '../core/util.js';
+
+/* ================= Templates (Agent Store catalog) ================= */
+export interface AgentTemplate {
+  id: string; slug: string; name: string; name_ar?: string | null; category: string;
+  sector: string; summary?: string | null; summary_ar?: string | null; job_description?: string | null;
+  responsibilities: string; system_instruction?: string | null; policies: string; tools: string;
+  integrations: string; permissions: string; knowledge_sources: string; memory_config: string;
+  pricing: string; rating: number; reviews_count: number; version: string; status: string;
+  created_by?: string | null; created_at: number; updated_at: number;
+}
+
+export function listTemplates(opts: { category?: string; sector?: string; search?: string; status?: string } = {}): AgentTemplate[] {
+  const db = getDb();
+  const where: string[] = [];
+  const params: unknown[] = [];
+  if (opts.status) { where.push('status = ?'); params.push(opts.status); }
+  if (opts.category) { where.push('category = ?'); params.push(opts.category); }
+  if (opts.sector) { where.push('sector = ?'); params.push(opts.sector); }
+  if (opts.search) {
+    where.push('(name LIKE ? OR name_ar LIKE ? OR summary LIKE ? OR summary_ar LIKE ? OR category LIKE ?)');
+    const s = `%${opts.search}%`;
+    params.push(s, s, s, s, s);
+  }
+  const sql = `SELECT * FROM agent_templates ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY rating DESC, reviews_count DESC, name ASC`;
+  return db.prepare(sql).all(...(params as never[])) as unknown as AgentTemplate[];
+}
+
+export function getTemplateBySlug(slug: string): AgentTemplate | undefined {
+  return getDb().prepare('SELECT * FROM agent_templates WHERE slug = ?').get(slug) as unknown as AgentTemplate | undefined;
+}
+export function getTemplateById(id: string): AgentTemplate | undefined {
+  return getDb().prepare('SELECT * FROM agent_templates WHERE id = ?').get(id) as unknown as AgentTemplate | undefined;
+}
+
+export function upsertTemplate(t: Partial<AgentTemplate> & { slug: string; name: string; category: string }): AgentTemplate {
+  const db = getDb();
+  const existing = getTemplateBySlug(t.slug);
+  const ts = now();
+  if (existing) {
+    const merged: Record<string, unknown> = { ...(existing as unknown as Record<string, unknown>), ...t, id: existing.id, slug: t.slug, updated_at: ts };
+    const cols = Object.keys(merged).filter((c) => c !== 'id' && c !== 'slug');
+    db.prepare(`UPDATE agent_templates SET ${cols.map((c) => `${c} = ?`).join(', ')} WHERE id = ?`)
+      .run(...(cols.map((c) => merged[c]) as never[]), existing.id);
+    return getTemplateById(existing.id)!;
+  }
+  const row: Record<string, unknown> = {
+    id: uid('tmpl'), slug: t.slug, name: t.name, name_ar: t.name_ar ?? null, category: t.category,
+    sector: t.sector ?? 'general', summary: t.summary ?? null, summary_ar: t.summary_ar ?? null,
+    job_description: t.job_description ?? null, responsibilities: t.responsibilities ?? '[]',
+    system_instruction: t.system_instruction ?? null, policies: t.policies ?? '[]', tools: t.tools ?? '[]',
+    integrations: t.integrations ?? '[]', permissions: t.permissions ?? '[]',
+    knowledge_sources: t.knowledge_sources ?? '[]', memory_config: t.memory_config ?? '{}',
+    pricing: t.pricing ?? '[]', rating: t.rating ?? 0, reviews_count: t.reviews_count ?? 0,
+    version: t.version ?? '1.0.0', status: t.status ?? 'published', created_by: t.created_by ?? null,
+    created_at: ts, updated_at: ts,
+  };
+  const cols = Object.keys(row);
+  db.prepare(`INSERT INTO agent_templates (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`)
+    .run(...(cols.map((c) => row[c]) as never[]));
+  return getTemplateBySlug(t.slug)!;
+}
+
+export function listReviews(templateId: string): Array<Record<string, unknown>> {
+  return getDb().prepare('SELECT * FROM agent_reviews WHERE template_id = ? ORDER BY created_at DESC').all(templateId) as Array<Record<string, unknown>>;
+}
+
+export function addReview(templateId: string, userId: string, orgId: string, rating: number, title: string, comment: string): void {
+  const db = getDb();
+  db.prepare('INSERT INTO agent_reviews (id, template_id, user_id, org_id, rating, title, comment, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(uid('rev'), templateId, userId, orgId, rating, title, comment, now());
+  const agg = db.prepare('SELECT AVG(rating) AS a, COUNT(*) AS c FROM agent_reviews WHERE template_id = ?').get(templateId) as { a: number; c: number };
+  db.prepare('UPDATE agent_templates SET rating = ?, reviews_count = ?, updated_at = ? WHERE id = ?')
+    .run(Math.round((agg.a ?? 0) * 10) / 10, agg.c, now(), templateId);
+}
+
+/* ================= Installed agents (tenant instances) ================= */
+export interface InstalledAgent {
+  id: string; org_id: string; template_id?: string | null; name: string; status: string;
+  config: string; knowledge: string; permissions: string; tool_overrides: string; version?: string | null;
+  monthly_budget: number; used_budget: number; created_by?: string | null; created_at: number; activated_at?: number | null;
+}
+
+export function listInstalledAgents(orgId: string): InstalledAgent[] {
+  return getDb().prepare('SELECT * FROM installed_agents WHERE org_id = ? ORDER BY created_at DESC').all(orgId) as unknown as InstalledAgent[];
+}
+export function getInstalledAgent(orgId: string, id: string): InstalledAgent | undefined {
+  return getDb().prepare('SELECT * FROM installed_agents WHERE org_id = ? AND id = ?').get(orgId, id) as unknown as InstalledAgent | undefined;
+}
+export function createInstalledAgent(orgId: string, data: Partial<InstalledAgent> & { name: string }): InstalledAgent {
+  const db = getDb();
+  const row: Record<string, unknown> = {
+    id: uid('agt'), org_id: orgId, template_id: data.template_id ?? null, name: data.name,
+    status: data.status ?? 'draft', config: data.config ?? '{}', knowledge: data.knowledge ?? '[]',
+    permissions: data.permissions ?? '[]', tool_overrides: data.tool_overrides ?? '[]',
+    version: data.version ?? null, monthly_budget: data.monthly_budget ?? 0, used_budget: 0,
+    created_by: data.created_by ?? null, created_at: now(), activated_at: null,
+  };
+  const cols = Object.keys(row);
+  db.prepare(`INSERT INTO installed_agents (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`)
+    .run(...(cols.map((c) => row[c]) as never[]));
+  return getInstalledAgent(orgId, row.id as string)!;
+}
+export function updateInstalledAgent(orgId: string, id: string, patch: Partial<InstalledAgent>): InstalledAgent | undefined {
+  const db = getDb();
+  const existing = getInstalledAgent(orgId, id);
+  if (!existing) return undefined;
+  const merged: Record<string, unknown> = { ...(existing as unknown as Record<string, unknown>), ...patch, id, org_id: orgId };
+  const cols = Object.keys(merged).filter((c) => c !== 'id' && c !== 'org_id');
+  db.prepare(`UPDATE installed_agents SET ${cols.map((c) => `${c} = ?`).join(', ')} WHERE org_id = ? AND id = ?`)
+    .run(...(cols.map((c) => merged[c]) as never[]), orgId, id);
+  return getInstalledAgent(orgId, id);
+}
+export function addUsedBudget(orgId: string, id: string, delta: number): void {
+  getDb().prepare('UPDATE installed_agents SET used_budget = used_budget + ? WHERE org_id = ? AND id = ?').run(delta, orgId, id);
+}
+
+/* ================= Threads & messages ================= */
+export interface AgentThread {
+  id: string; org_id: string; agent_id?: string | null; customer_identifier?: string | null;
+  channel?: string | null; status: string; crm_contact_id?: string | null;
+  last_message_at?: number | null; created_at: number; updated_at: number;
+}
+
+export function getOrCreateThread(orgId: string, agentId: string, customerId: string, channel: string): AgentThread {
+  const db = getDb();
+  const found = db.prepare('SELECT * FROM agent_threads WHERE org_id = ? AND agent_id = ? AND customer_identifier = ? AND channel = ? AND status = ? ORDER BY created_at DESC LIMIT 1')
+    .get(orgId, agentId, customerId, channel, 'open') as unknown as AgentThread | undefined;
+  if (found) return found;
+  const ts = now();
+  const row = { id: uid('thr'), org_id: orgId, agent_id: agentId, customer_identifier: customerId, channel, status: 'open', crm_contact_id: null, last_message_at: ts, created_at: ts, updated_at: ts };
+  const cols = Object.keys(row);
+  db.prepare(`INSERT INTO agent_threads (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`)
+    .run(...(cols.map((c) => (row as Record<string, unknown>)[c]) as never[]));
+  return row as AgentThread;
+}
+export function listThreads(orgId: string, limit = 50): AgentThread[] {
+  return getDb().prepare('SELECT * FROM agent_threads WHERE org_id = ? ORDER BY last_message_at DESC LIMIT ?').all(orgId, limit) as unknown as AgentThread[];
+}
+export function getThread(orgId: string, id: string): AgentThread | undefined {
+  return getDb().prepare('SELECT * FROM agent_threads WHERE org_id = ? AND id = ?').get(orgId, id) as unknown as AgentThread | undefined;
+}
+export function addMessage(threadId: string, orgId: string, role: string, content: string): void {
+  const db = getDb();
+  db.prepare('INSERT INTO agent_messages (id, thread_id, org_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(uid('msg'), threadId, orgId, role, content, now());
+  db.prepare('UPDATE agent_threads SET last_message_at = ?, updated_at = ? WHERE id = ?').run(now(), now(), threadId);
+}
+export function listMessages(threadId: string, orgId: string, limit = 50): Array<Record<string, unknown>> {
+  return getDb().prepare('SELECT * FROM agent_messages WHERE thread_id = ? AND org_id = ? ORDER BY created_at ASC LIMIT ?').all(threadId, orgId, limit) as Array<Record<string, unknown>>;
+}
+
+/* ================= Executions ================= */
+export function recordExecution(e: {
+  orgId: string; agentId?: string | null; threadId?: string | null; channel?: string | null;
+  customerIdentifier?: string | null; intent?: string | null; input?: string | null; output?: string | null;
+  toolsUsed?: unknown; status?: string; cost?: number; tokens?: number; durationMs?: number;
+}): string {
+  const id = uid('exe');
+  getDb().prepare(
+    `INSERT INTO agent_executions (id, org_id, agent_id, thread_id, channel, customer_identifier, intent, input, output, tools_used, status, cost, tokens, duration_ms, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(id, e.orgId, e.agentId ?? null, e.threadId ?? null, e.channel ?? null, e.customerIdentifier ?? null,
+    e.intent ?? null, e.input ?? null, e.output ?? null, jsonSet(e.toolsUsed ?? []), e.status ?? 'success',
+    e.cost ?? 0, e.tokens ?? 0, e.durationMs ?? 0, now());
+  return id;
+}
+export function listExecutions(orgId: string, agentId?: string, limit = 50): Array<Record<string, unknown>> {
+  const db = getDb();
+  if (agentId) {
+    return db.prepare('SELECT * FROM agent_executions WHERE org_id = ? AND agent_id = ? ORDER BY created_at DESC LIMIT ?').all(orgId, agentId, limit) as Array<Record<string, unknown>>;
+  }
+  return db.prepare('SELECT * FROM agent_executions WHERE org_id = ? ORDER BY created_at DESC LIMIT ?').all(orgId, limit) as Array<Record<string, unknown>>;
+}
+
+/* ================= Approvals ================= */
+export function createApproval(orgId: string, agentId: string | null, executionId: string | null, type: string, payload: unknown): string {
+  const id = uid('appr');
+  getDb().prepare('INSERT INTO agent_approvals (id, org_id, agent_id, execution_id, type, payload, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(id, orgId, agentId, executionId, type, jsonSet(payload), 'pending', now());
+  return id;
+}
+export function listApprovals(orgId: string, status?: string): Array<Record<string, unknown>> {
+  const db = getDb();
+  const base = 'SELECT * FROM agent_approvals WHERE org_id = ?';
+  if (status) return db.prepare(base + ' AND status = ? ORDER BY created_at DESC').all(orgId, status) as Array<Record<string, unknown>>;
+  return db.prepare(base + ' ORDER BY created_at DESC').all(orgId) as Array<Record<string, unknown>>;
+}
+export function resolveApproval(orgId: string, id: string, status: string, resolvedBy: string): Record<string, unknown> | undefined {
+  getDb().prepare('UPDATE agent_approvals SET status = ?, resolved_by = ?, resolved_at = ? WHERE org_id = ? AND id = ?')
+    .run(status, resolvedBy, now(), orgId, id);
+  return getDb().prepare('SELECT * FROM agent_approvals WHERE org_id = ? AND id = ?').get(orgId, id) as Record<string, unknown> | undefined;
+}
+
+/* ================= Memory & knowledge ================= */
+export function setMemory(orgId: string, agentId: string, key: string, value: unknown): void {
+  getDb().prepare(
+    `INSERT INTO agent_memory (org_id, agent_id, key, value, updated_at) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(org_id, agent_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+  ).run(orgId, agentId, key, jsonSet(value), now());
+}
+export function getMemory(orgId: string, agentId: string, key: string): unknown {
+  const r = getDb().prepare('SELECT value FROM agent_memory WHERE org_id = ? AND agent_id = ? AND key = ?').get(orgId, agentId, key) as { value: string } | undefined;
+  return r ? jsonGet(r.value, null) : null;
+}
+export function listMemory(orgId: string, agentId: string): Record<string, unknown> {
+  const rows = getDb().prepare('SELECT key, value FROM agent_memory WHERE org_id = ? AND agent_id = ?').all(orgId, agentId) as Array<{ key: string; value: string }>;
+  const out: Record<string, unknown> = {};
+  for (const r of rows) out[r.key] = jsonGet(r.value, null);
+  return out;
+}
+export function createKnowledgeSource(orgId: string, agentId: string | null, name: string, type: string, content: unknown): Record<string, unknown> {
+  const id = uid('kb');
+  getDb().prepare('INSERT INTO knowledge_sources (id, org_id, agent_id, name, type, content, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(id, orgId, agentId, name, type, jsonSet(content), now(), now());
+  return getDb().prepare('SELECT * FROM knowledge_sources WHERE id = ?').get(id) as Record<string, unknown>;
+}
+export function listKnowledgeSources(orgId: string, agentId?: string): Array<Record<string, unknown>> {
+  const db = getDb();
+  if (agentId) return db.prepare('SELECT * FROM knowledge_sources WHERE org_id = ? AND (agent_id = ? OR agent_id IS NULL) ORDER BY updated_at DESC').all(orgId, agentId) as Array<Record<string, unknown>>;
+  return db.prepare('SELECT * FROM knowledge_sources WHERE org_id = ? ORDER BY updated_at DESC').all(orgId) as Array<Record<string, unknown>>;
+}
