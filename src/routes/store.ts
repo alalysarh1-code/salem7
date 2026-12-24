@@ -54,6 +54,8 @@ const installSchema = z.object({
   name: z.string().min(1).max(120).optional(),
   monthly_budget: z.number().min(0).optional(),
   plan: z.string().max(40).optional(),
+  kind: z.enum(['ai_agent', 'digital_employee']).optional(),
+  crm_connected: z.union([z.literal(0), z.literal(1), z.boolean()]).optional(),
 });
 storeRouter.post('/templates/:slug/install', requireUser, requireOrg, requireCap('manage_agents'), asyncHandler(async (req, res) => {
   const t = getTemplateBySlug(req.params.slug);
@@ -68,6 +70,8 @@ storeRouter.post('/templates/:slug/install', requireUser, requireOrg, requireCap
   }
   const agent = createInstalledAgent(req.org!.id, {
     template_id: t.id,
+    kind: body.kind ?? 'digital_employee',
+    crm_connected: body.crm_connected === undefined ? 1 : (body.crm_connected === true || body.crm_connected === 1 ? 1 : 0),
     name: body.name || `${t.name} — ${req.org!.name}`,
     status: 'draft',
     config: jsonSetObj({ source_template: t.slug, language: req.locale, requireApprovalsForSensitive: true }),
@@ -104,6 +108,8 @@ export function presentAgent(a: Record<string, unknown>) {
 }
 
 storeRouter.get('/installed', requireUser, requireOrg, asyncHandler(async (req, res) => {
-  const items = listInstalledAgents(req.org!.id).map((a) => presentAgent(a as unknown as Record<string, unknown>));
+  const kindParam = String(req.query.kind || '');
+  const kind = kindParam === 'ai_agent' || kindParam === 'digital_employee' ? kindParam : undefined;
+  const items = listInstalledAgents(req.org!.id, kind).map((a) => presentAgent(a as unknown as Record<string, unknown>));
   json(res, 200, { items });
 }));

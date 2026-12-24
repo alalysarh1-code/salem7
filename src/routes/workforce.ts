@@ -9,11 +9,12 @@ import {
   listApprovals, resolveApproval, setMemory, getMemory, listMemory,
   createKnowledgeSource, listKnowledgeSources, getTemplateById,
   searchKnowledgeSources, deleteKnowledgeSource, workforceStats,
-  setKnowledgeEmbedding, knowledgeSourceText,
+  setKnowledgeEmbedding, knowledgeSourceText, listAgentVersions,
 } from '../models/agents.js';
 import { embedText, embeddingsConfigured } from '../ai/provider.js';
 import crypto from 'node:crypto';
-import { runAgentMessage, executeApprovedTool } from '../ai/engine.js';
+import { runAgentMessage, executeApprovedTool, runAgentTask } from '../ai/engine.js';
+import { resumeWorkflowRun } from '../automation/engine.js';
 import { listTools } from '../ai/tools.js';
 import { recordAudit } from '../models/audit.js';
 import { jsonGet, jsonSet } from '../core/util.js';
@@ -38,7 +39,9 @@ workforceRouter.get('/stats', requireUser, requireOrg, asyncHandler(async (req, 
 }));
 
 workforceRouter.get('/agents', requireUser, requireOrg, asyncHandler(async (req, res) => {
-  const items = listInstalledAgents(req.org!.id).map((a) => {
+  const kindParam = String(req.query.kind || '');
+  const kind = kindParam === 'ai_agent' || kindParam === 'digital_employee' ? kindParam : undefined;
+  const items = listInstalledAgents(req.org!.id, kind).map((a) => {
     const p = presentAgent(a as unknown as Record<string, unknown>);
     const t = a.template_id ? getTemplateById(a.template_id) : undefined;
     return { ...p, template_slug: t?.slug ?? null, template_name: t?.name ?? null };
@@ -49,6 +52,8 @@ workforceRouter.get('/agents', requireUser, requireOrg, asyncHandler(async (req,
 const createSchema = z.object({
   name: z.string().min(1).max(120),
   template_id: z.string().optional(),
+  kind: z.enum(['ai_agent', 'digital_employee']).optional(),
+  crm_connected: z.union([z.literal(0), z.literal(1), z.boolean()]).optional(),
   config: z.record(z.string(), z.unknown()).optional(),
   permissions: z.array(z.string()).optional(),
   tool_overrides: z.array(z.string()).optional(),
@@ -61,6 +66,8 @@ workforceRouter.post('/agents', ...write, asyncHandler(async (req, res) => {
   const agent = createInstalledAgent(req.org!.id, {
     name: d.name,
     template_id: d.template_id ?? null,
+    kind: d.kind ?? 'digital_employee',
+    crm_connected: d.crm_connected === undefined ? 1 : (d.crm_connected === true || d.crm_connected === 1 ? 1 : 0),
     status: 'draft',
     config: jsonSet(d.config ?? {}),
     permissions: jsonSet(d.permissions ?? ['*']),
@@ -80,6 +87,8 @@ workforceRouter.get('/agents/:id', requireUser, requireOrg, asyncHandler(async (
 
 const patchSchema = z.object({
   name: z.string().min(1).max(120).optional(),
+  kind: z.enum(['ai_agent', 'digital_employee']).optional(),
+  crm_connected: z.union([z.literal(0), z.literal(1), z.boolean()]).optional(),
   config: z.record(z.string(), z.unknown()).optional(),
   permissions: z.array(z.string()).optional(),
   tool_overrides: z.array(z.string()).optional(),
@@ -92,6 +101,8 @@ workforceRouter.patch('/agents/:id', ...write, asyncHandler(async (req, res) => 
   const patch: Record<string, unknown> = {};
   const d = parsed.data;
   if (d.name !== undefined) patch.name = d.name;
+  if (d.kind !== undefined) patch.kind = d.kind;
+  if (d.crm_connected !== undefined) patch.crm_connected = (d.crm_connected === true || d.crm_connected === 1) ? 1 : 0;
   if (d.config !== undefined) patch.config = jsonSet(d.config);
   if (d.permissions !== undefined) patch.permissions = jsonSet(d.permissions);
   if (d.tool_overrides !== undefined) patch.tool_overrides = jsonSet(d.tool_overrides);
@@ -246,7 +257,15 @@ workforceRouter.post('/approvals/:id/resolve', requireUser, requireOrg, requireC
   }
   const resolved = resolveApproval(req.org!.id, req.params.id, newStatus, req.user!.id);
   recordAudit({ orgId: req.org!.id, userId: req.user!.id, action: `approval.${newStatus}`, entity: 'agent_approval', entityId: req.params.id });
-  json(res, 200, { approval: resolved, toolResult });
+  // Workflow approval steps pause their run; a human decision resumes it.
+  let workflowResume: unknown = null;
+  if (approval.type === 'workflow') {
+    const payload = jsonGet<Record<string, unknown>>(approval.payload, {});
+    if (payload.workflow_run_id) {
+      workflowResume = await resumeWorkflowRun(req.org!.id, String(payload.workflow_run_id), parsed.data.decision === 'approve').catch((e) => ({ ok: false, reason: e instanceof Error ? e.message : String(e) }));
+    }
+  }
+  json(res, 200, { approval: resolved, toolResult, workflowResume });
 }));
 
 /* Memory */
@@ -344,6 +363,63 @@ workforceRouter.post('/knowledge/upload', ...write, asyncHandler(async (req, res
   await indexKnowledgeEmbedding(req.org!.id, created as Record<string, unknown>);
   recordAudit({ orgId: req.org!.id, userId: req.user!.id, action: 'knowledge.uploaded', entity: 'knowledge_source', entityId: String((created as Record<string, unknown>).id), meta: { filename, size: buffer.length, sha256: sha256.slice(0, 16) } });
   json(res, 201, { item: presentKnowledge(created as Record<string, unknown>) });
+}));
+
+/* ---------------- AI Agent internal tasks, evaluation, versions ---------------- */
+
+workforceRouter.post('/agents/:id/task', ...write, asyncHandler(async (req, res) => {
+  const agent = getInstalledAgent(req.org!.id, req.params.id);
+  if (!agent) throw notFound('Agent not found');
+  const objective = String((req.body as Record<string, unknown>)?.objective || '').trim();
+  if (!objective) throw badRequest('objective is required');
+  const result = await runAgentTask({
+    orgId: req.org!.id, agentId: agent.id, objective,
+    actorUserId: req.user!.id, locale: req.locale,
+  });
+  json(res, result.ok ? 200 : 400, {
+    status: result.status, summary: result.summary, executionId: result.executionId,
+    steps: result.steps.map((s) => ({ tool: s.tool, ok: s.ok, pendingApproval: !!s.pendingApproval, error: s.error ?? null, data: s.data ?? null })),
+    blockedReason: result.blockedReason ?? null,
+  });
+}));
+
+const evaluateSchema = z.object({
+  cases: z.array(z.object({
+    input: z.string().min(1),
+    expect_intent: z.string().optional(),
+    expect_tool: z.string().optional(),
+  })).min(1).max(20),
+});
+workforceRouter.post('/agents/:id/evaluate', ...write, asyncHandler(async (req, res) => {
+  const agent = getInstalledAgent(req.org!.id, req.params.id);
+  if (!agent) throw notFound('Agent not found');
+  const parsed = evaluateSchema.safeParse(req.body);
+  if (!parsed.success) throw badRequest('cases[] with input text is required', parsed.error.issues);
+  const results = [];
+  for (const c of parsed.data.cases) {
+    const run = await runAgentMessage({
+      orgId: req.org!.id, agentId: agent.id,
+      customerIdentifier: `eval-${Date.now()}`,
+      channel: 'evaluation', text: c.input, locale: req.locale, allowDraft: true,
+    });
+    const tools = run.toolsUsed.map((t) => t.tool);
+    let pass = true;
+    const notes: string[] = [];
+    if (c.expect_intent && run.intent !== c.expect_intent) { pass = false; notes.push(`intent=${run.intent}`); }
+    if (c.expect_tool && !tools.includes(c.expect_tool)) { pass = false; notes.push(`tools=${tools.join(',') || 'none'}`); }
+    results.push({ input: c.input, intent: run.intent, tools, status: run.status, pass, detail: notes.join('; ') || 'ok' });
+  }
+  const passed = results.filter((r) => r.pass).length;
+  json(res, 200, { agent_id: agent.id, total: results.length, passed, score: Math.round((passed / results.length) * 100) / 100, results });
+}));
+
+workforceRouter.get('/agents/:id/versions', requireUser, requireOrg, asyncHandler(async (req, res) => {
+  const agent = getInstalledAgent(req.org!.id, req.params.id);
+  if (!agent) throw notFound('Agent not found');
+  const items = listAgentVersions(req.org!.id, req.params.id).map((v) => ({
+    ...v, snapshot: jsonGet(v.snapshot, {}),
+  }));
+  json(res, 200, { items, current_version: agent.version ?? null });
 }));
 
 /* Publishing helper is in models; re-export guard for unused imports */

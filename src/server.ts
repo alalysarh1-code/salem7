@@ -2,14 +2,14 @@ import express from 'express';
 import path from 'node:path';
 import fs from 'node:fs';
 import { config, assertProductionConfig } from './core/config.js';
-import { getDb, dbHealth, closeDb } from './core/db.js';
+import { getDb, dbHealth, closeDb, setPostgresMode } from './core/db.js';
 import { logger } from './core/logger.js';
 import { contextMiddleware } from './middleware/auth.js';
 import { errorHandler, json } from './core/api.js';
 import { securityHeaders, rateLimit, csrfOriginGuard } from './core/security.js';
 import { seedPlatformData } from './core/seed.js';
 import { startScheduler, stopScheduler } from './automation/engine.js';
-import { isPostgresConfigured, postgresHealth, closePgPool } from './core/postgres.js';
+import { isPostgresConfigured, postgresHealth, closePgPool, initPostgresRuntime } from './core/postgres.js';
 import { authRouter } from './routes/auth.js';
 import { orgsRouter } from './routes/orgs.js';
 import { crmRouter } from './routes/crm.js';
@@ -88,8 +88,13 @@ export function createApp() {
   return app;
 }
 
-export function startServer() {
+export async function startServer() {
   assertProductionConfig();
+  if (isPostgresConfigured()) {
+    const ok = await initPostgresRuntime();
+    if (ok) setPostgresMode(true);
+    logger.info('database runtime', { engine: ok ? 'postgres' : 'sqlite', schemaVersion: ok ? 5 : undefined });
+  }
   getDb();
   const seeded = seedPlatformData();
   logger.info('platform catalog seeded', seeded);
@@ -129,4 +134,4 @@ export function startServer() {
 }
 
 const isMain = process.argv[1] && import.meta.url === `file://${process.argv[1]}`;
-if (isMain) startServer();
+if (isMain) { void startServer().catch((e) => { console.error(e); process.exit(1); }); }

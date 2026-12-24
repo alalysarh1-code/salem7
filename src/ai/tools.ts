@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { contactsRepo, leadsRepo, opportunitiesRepo, tasksRepo, ticketsRepo, productsRepo, quotationsRepo, companiesRepo } from '../models/repo.js';
 import { repo } from '../models/repo.js';
 import { searchKnowledgeSources, semanticSearchKnowledge } from '../models/agents.js';
+import { pipelineBoard } from '../models/sales.js';
 import { embedText, embeddingsConfigured } from './provider.js';
 import { createApproval } from '../models/agents.js';
 import { now } from '../core/util.js';
@@ -379,6 +380,65 @@ const generateDocument: ToolDef = {
   },
 };
 
+const analyzePipeline: ToolDef = {
+  name: 'analyze_pipeline',
+  description: 'Analyze the sales pipeline: totals by stage, at-risk deals (closing within 21 days, low probability, still open) and stale deals untouched for 30+ days.',
+  permission: 'report:generate',
+  schema: z.object({}).passthrough(),
+  async handler(ctx) {
+    const board = pipelineBoard(ctx.orgId);
+    const all = board.columns.flatMap((c) => c.items) as Array<Record<string, unknown>>;
+    const ts = now();
+    const closedRe = /(closed|won|lost|dropped)/i;
+    const atRisk = all.filter((o) => {
+      if (closedRe.test(String(o.stage || ''))) return false;
+      const close = Number(o.close_date || 0);
+      const closingSoon = close > 0 && close <= ts + 21 * 24 * 60 * 60 * 1000;
+      const overdueClose = close > 0 && close < ts;
+      return (closingSoon || overdueClose) && Number(o.probability || 0) < 50;
+    }).map((o) => ({
+      id: o.id, name: o.name, stage: o.stage, amount: o.amount,
+      probability: o.probability, close_date: o.close_date, owner_id: o.owner_id,
+    }));
+    const stale = all.filter((o) => !closedRe.test(String(o.stage || '')) && Number(o.updated_at || ts) < ts - 30 * 24 * 60 * 60 * 1000)
+      .map((o) => ({ id: o.id, name: o.name, stage: o.stage, amount: o.amount, updated_at: o.updated_at }));
+    return {
+      ok: true, tool: 'analyze_pipeline',
+      data: {
+        stages: board.columns.map((c) => ({ stage: c.stage, count: c.count, total: c.total, weighted: c.weighted })),
+        total_pipeline: board.columns.reduce((s, c) => s + c.total, 0),
+        weighted_pipeline: Math.round(board.columns.reduce((s, c) => s + c.weighted, 0) * 100) / 100,
+        at_risk: atRisk,
+        stale,
+      },
+    };
+  },
+};
+
+const crmUpdateOpportunity: ToolDef = {
+  name: 'crm_update_opportunity',
+  description: 'Update a sales opportunity (stage, probability, amount, forecast category, close date). Sensitive: routed through human approval unless auto-approved.',
+  permission: 'crm:write',
+  sensitive: true,
+  schema: z.object({
+    opportunity_id: z.string().min(1),
+    stage: z.string().optional(), probability: z.number().min(0).max(100).optional(),
+    amount: z.number().min(0).optional(), forecast_category: z.string().optional(),
+    close_date: z.number().optional(),
+  }).passthrough(),
+  async handler(ctx, input) {
+    const opp = opportunitiesRepo.get(ctx.orgId, String(input.opportunity_id));
+    if (!opp) return { ok: false, tool: 'crm_update_opportunity', error: 'Opportunity not found in this workspace.' };
+    const patch: Record<string, unknown> = {};
+    for (const f of ['stage', 'probability', 'amount', 'forecast_category', 'close_date']) {
+      if (input[f] !== undefined) patch[f] = input[f];
+    }
+    if (!Object.keys(patch).length) return { ok: false, tool: 'crm_update_opportunity', error: 'No updatable fields supplied.' };
+    const updated = opportunitiesRepo.update(ctx.orgId, String(input.opportunity_id), patch);
+    return { ok: true, tool: 'crm_update_opportunity', data: { opportunity_id: updated?.id, stage: updated?.stage, probability: updated?.probability } };
+  },
+};
+
 /* ---------------- Registry ---------------- */
 export const TOOL_REGISTRY: Record<string, ToolDef> = {
   knowledge_search: knowledgeSearch,
@@ -391,6 +451,8 @@ export const TOOL_REGISTRY: Record<string, ToolDef> = {
   crm_get_order_status: crmGetOrderStatus,
   crm_create_opportunity: crmCreateOpportunity,
   crm_update_lead: crmUpdateLead,
+  crm_update_opportunity: crmUpdateOpportunity,
+  analyze_pipeline: analyzePipeline,
   pricing_quote: pricingQuote,
   generate_report: generateReport,
   escalate_to_human: escalate,

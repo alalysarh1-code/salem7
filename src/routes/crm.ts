@@ -12,6 +12,12 @@ import {
   groupedReport, findContactDuplicates, mergeContacts, listCampaignMembers,
   addCampaignMember, campaignStats, slaDueAt, breachedTickets,
 } from '../models/sales.js';
+import { validateRecord, listValidationRules, createValidationRule, deleteValidationRule } from '../models/validation.js';
+import {
+  listCustomObjects, getCustomObjectBySlug, createCustomObject, deleteCustomObject,
+  listCustomRecords, getCustomRecord, createCustomRecord, updateCustomRecord, deleteCustomRecord,
+  validateCustomRecord, presentRecord, objectFields, type CustomFieldDef,
+} from '../models/customObjects.js';
 import type { AppRequest } from '../core/types.js';
 
 export const crmRouter = Router();
@@ -104,6 +110,8 @@ function registerCrud(opts: CrudOpts): void {
       if (body[r] === undefined || body[r] === null || body[r] === '') throw badRequest(`Field '${r}' is required`);
     }
     const data = sanitize(body, fields);
+    const validationErrors = validateRecord(req.org!.id, base.slice(1), data, 'create');
+    if (validationErrors.length) throw badRequest(validationErrors.join('; '));
     let created = repoObj.create(req.org!.id, data) as Record<string, unknown>;
     const patch = opts.decorate?.(req.org!.id, created, body);
     if (patch && Object.keys(patch).length) {
@@ -117,6 +125,8 @@ function registerCrud(opts: CrudOpts): void {
   crmRouter.patch(`${base}/:id`, requireUser, requireOrg, requireCap('edit_crm'), asyncHandler(async (req, res) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
     const data = sanitize(body, fields);
+    const validationErrors = validateRecord(req.org!.id, base.slice(1), data, 'update');
+    if (validationErrors.length) throw badRequest(validationErrors.join('; '));
     let updated = repoObj.update(req.org!.id, req.params.id, data);
     if (!updated) throw notFound('Record not found in this workspace');
     const patch = opts.decorateUpdate?.(req.org!.id, updated as Record<string, unknown>, body);
@@ -330,6 +340,175 @@ crmRouter.post('/activities/:id/complete', requireUser, requireOrg, requireCap('
   if (!item) throw notFound('Activity not found in this workspace');
   const updated = activitiesRepo.update(req.org!.id, req.params.id, { done_at: now() });
   json(res, 200, { item: updated });
+}));
+
+/* ---------------- Custom Objects (tenant-defined entities) ---------------- */
+
+function presentCustomObject(obj: ReturnType<typeof listCustomObjects>[number]) {
+  return { ...obj, fields: jsonGet(obj.fields, []) };
+}
+
+crmRouter.get('/custom-objects', requireUser, requireOrg, asyncHandler(async (req, res) => {
+  json(res, 200, { items: listCustomObjects(req.org!.id).map(presentCustomObject) });
+}));
+
+crmRouter.post('/custom-objects', requireUser, requireOrg, requireCap('edit_crm'), asyncHandler(async (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const label = String(body.label || '').trim();
+  if (!label) throw badRequest('label is required');
+  const fieldsRaw = Array.isArray(body.fields) ? body.fields : [];
+  const fields: CustomFieldDef[] = [];
+  for (const f of fieldsRaw as Array<Record<string, unknown>>) {
+    const name = String(f.name || '').trim();
+    const type = String(f.type || 'text');
+    if (!name || !/^[a-z][a-z0-9_]*$/.test(name)) throw badRequest(`Invalid field name '${name}' (use snake_case starting with a letter)`);
+    if (!['text', 'number', 'email', 'phone', 'select', 'date', 'boolean', 'reference'].includes(type)) throw badRequest(`Unsupported field type '${type}'`);
+    fields.push({
+      name, label: String(f.label || name), type: type as CustomFieldDef['type'],
+      required: Boolean(f.required),
+      options: Array.isArray(f.options) ? (f.options as unknown[]).map(String) : undefined,
+      reference: f.reference ? String(f.reference) : undefined,
+    });
+  }
+  let created;
+  try {
+    created = createCustomObject(req.org!.id, {
+      slug: body.slug ? String(body.slug) : undefined,
+      label, label_ar: body.label_ar ? String(body.label_ar) : undefined,
+      fields, icon: body.icon ? String(body.icon) : undefined,
+    });
+  } catch (e) {
+    throw badRequest(e instanceof Error ? e.message : 'Could not create custom object');
+  }
+  recordAudit({ orgId: req.org!.id, userId: req.user!.id, action: 'custom_object.created', entity: 'custom_objects', entityId: created.id, meta: { slug: created.slug } });
+  json(res, 201, { item: presentCustomObject(created) });
+}));
+
+crmRouter.delete('/custom-objects/:id', requireUser, requireOrg, requireCap('edit_crm'), asyncHandler(async (req, res) => {
+  if (!deleteCustomObject(req.org!.id, req.params.id)) throw notFound('Custom object not found');
+  recordAudit({ orgId: req.org!.id, userId: req.user!.id, action: 'custom_object.deleted', entity: 'custom_objects', entityId: req.params.id });
+  json(res, 200, { ok: true });
+}));
+
+crmRouter.get('/custom-objects/:slug/records', requireUser, requireOrg, asyncHandler(async (req, res) => {
+  const obj = getCustomObjectBySlug(req.org!.id, req.params.slug);
+  if (!obj) throw notFound('Custom object not found');
+  const { items, total } = listCustomRecords(req.org!.id, obj, {
+    search: String(req.query.search || '') || undefined, limit: 200,
+  });
+  json(res, 200, { items: items.map((r) => presentRecord(obj, r)), total, object: presentCustomObject(obj) });
+}));
+
+crmRouter.post('/custom-objects/:slug/records', requireUser, requireOrg, requireCap('edit_crm'), asyncHandler(async (req, res) => {
+  const obj = getCustomObjectBySlug(req.org!.id, req.params.slug);
+  if (!obj) throw notFound('Custom object not found');
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const data = (body.data && typeof body.data === 'object' ? body.data : body) as Record<string, unknown>;
+  const { data: clean, errors } = validateCustomRecord(req.org!.id, obj, data, 'create');
+  if (errors.length) throw badRequest(errors.join('; '));
+  const record = createCustomRecord(req.org!.id, obj, clean!, typeof body.owner_id === 'string' ? body.owner_id : req.user!.id);
+  recordAudit({ orgId: req.org!.id, userId: req.user!.id, action: 'custom_record.created', entity: `custom:${obj.slug}`, entityId: record.id });
+  json(res, 201, { item: presentRecord(obj, record) });
+}));
+
+crmRouter.get('/custom-objects/:slug/records/:recordId', requireUser, requireOrg, asyncHandler(async (req, res) => {
+  const obj = getCustomObjectBySlug(req.org!.id, req.params.slug);
+  if (!obj) throw notFound('Custom object not found');
+  const record = getCustomRecord(req.org!.id, obj, req.params.recordId);
+  if (!record) throw notFound('Record not found');
+  json(res, 200, { item: presentRecord(obj, record) });
+}));
+
+crmRouter.patch('/custom-objects/:slug/records/:recordId', requireUser, requireOrg, requireCap('edit_crm'), asyncHandler(async (req, res) => {
+  const obj = getCustomObjectBySlug(req.org!.id, req.params.slug);
+  if (!obj) throw notFound('Custom object not found');
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const data = (body.data && typeof body.data === 'object' ? body.data : body) as Record<string, unknown>;
+  const { errors } = validateCustomRecord(req.org!.id, obj, data, 'update');
+  if (errors.length) throw badRequest(errors.join('; '));
+  const updated = updateCustomRecord(req.org!.id, obj, req.params.recordId, data);
+  if (!updated) throw notFound('Record not found');
+  json(res, 200, { item: presentRecord(obj, updated) });
+}));
+
+crmRouter.delete('/custom-objects/:slug/records/:recordId', requireUser, requireOrg, requireCap('edit_crm'), asyncHandler(async (req, res) => {
+  const obj = getCustomObjectBySlug(req.org!.id, req.params.slug);
+  if (!obj) throw notFound('Custom object not found');
+  if (!deleteCustomRecord(req.org!.id, obj, req.params.recordId)) throw notFound('Record not found');
+  json(res, 200, { ok: true });
+}));
+
+/* ---------------- Validation rules ---------------- */
+
+crmRouter.get('/validation-rules', requireUser, requireOrg, asyncHandler(async (req, res) => {
+  json(res, 200, { items: listValidationRules(req.org!.id, String(req.query.entity || '') || undefined) });
+}));
+
+crmRouter.post('/validation-rules', requireUser, requireOrg, requireCap('edit_crm'), asyncHandler(async (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const entity = String(body.entity || '').trim();
+  const field = String(body.field || '').trim();
+  const rule = String(body.rule || '').trim();
+  const ALLOWED = ['required', 'min_length', 'max_length', 'min', 'max', 'pattern', 'enum', 'email', 'phone'];
+  if (!entity || !field || !ALLOWED.includes(rule)) throw badRequest(`entity, field and a valid rule (${ALLOWED.join('|')}) are required`);
+  const created = createValidationRule(req.org!.id, { entity, field, rule, param: body.param, message: body.message ? String(body.message) : undefined });
+  recordAudit({ orgId: req.org!.id, userId: req.user!.id, action: 'validation_rule.created', entity: 'validation_rules', entityId: created.id, meta: { entity, field, rule } });
+  json(res, 201, { item: created });
+}));
+
+crmRouter.delete('/validation-rules/:id', requireUser, requireOrg, requireCap('edit_crm'), asyncHandler(async (req, res) => {
+  if (!deleteValidationRule(req.org!.id, req.params.id)) throw notFound('Validation rule not found');
+  json(res, 200, { ok: true });
+}));
+
+/* ---------------- Related records (record detail pages) ---------------- */
+
+const RELATED_MAP: Record<string, { repoObj: ReturnType<typeof repo>; key: string; singular: string }> = {
+  leads: { repoObj: leadsRepo, key: 'contact_id', singular: 'lead' },
+  opportunities: { repoObj: opportunitiesRepo, key: 'contact_id', singular: 'opportunity' },
+  tickets: { repoObj: ticketsRepo, key: 'contact_id', singular: 'ticket' },
+  quotations: { repoObj: quotationsRepo, key: 'contact_id', singular: 'quotation' },
+};
+
+crmRouter.get('/:entity/:id/related', requireUser, requireOrg, asyncHandler(async (req, res) => {
+  const orgId = req.org!.id;
+  const entity = req.params.entity;
+  const id = req.params.id;
+  const db = getDb();
+  const byContact = (table: string) => db.prepare(`SELECT * FROM ${table} WHERE org_id = ? AND contact_id = ? ORDER BY created_at DESC LIMIT 100`).all(orgId, id);
+  const byRelated = (type: string) => db.prepare('SELECT * FROM activities WHERE org_id = ? AND related_type = ? AND related_id = ? ORDER BY created_at DESC LIMIT 100').all(orgId, type, id);
+  let item: Record<string, unknown> | undefined;
+  const related: Record<string, unknown> = {};
+  if (entity === 'contacts') {
+    item = contactsRepo.get(orgId, id) as Record<string, unknown> | undefined;
+    if (item) {
+      related.leads = byContact('leads');
+      related.opportunities = byContact('opportunities');
+      related.tickets = byContact('tickets');
+      related.quotations = byContact('quotations');
+      related.activities = byRelated('contact');
+    }
+  } else if (entity === 'companies') {
+    item = companiesRepo.get(orgId, id) as Record<string, unknown> | undefined;
+    if (item) {
+      related.leads = db.prepare('SELECT * FROM leads WHERE org_id = ? AND company_id = ? ORDER BY created_at DESC LIMIT 100').all(orgId, id);
+      related.opportunities = db.prepare('SELECT * FROM opportunities WHERE org_id = ? AND company_id = ? ORDER BY created_at DESC LIMIT 100').all(orgId, id);
+      related.activities = byRelated('company');
+    }
+  } else if (RELATED_MAP[entity]) {
+    const cfg = RELATED_MAP[entity];
+    item = cfg.repoObj.get(orgId, id) as Record<string, unknown> | undefined;
+    if (item) {
+      if (item.contact_id) related.contact = contactsRepo.get(orgId, String(item.contact_id)) ?? null;
+      if (item.company_id) related.company = companiesRepo.get(orgId, String(item.company_id)) ?? null;
+      related.tasks = db.prepare('SELECT * FROM tasks WHERE org_id = ? AND related_type = ? AND related_id = ? ORDER BY created_at DESC LIMIT 100').all(orgId, cfg.singular, id);
+      related.activities = byRelated(cfg.singular);
+    }
+  } else {
+    throw notFound('Related records are not available for this entity');
+  }
+  if (!item) throw notFound('Record not found in this workspace');
+  json(res, 200, { item, related });
 }));
 
 /* ---------------- Custom fields ---------------- */

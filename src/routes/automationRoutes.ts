@@ -1,8 +1,10 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { asyncHandler, requireUser, requireOrg, requireCap, json } from '../core/api.js';
-import { badRequest, notFound } from '../core/errors.js';
-import { listWorkflows, getWorkflow, createWorkflow, updateWorkflow, deleteWorkflow, listWorkflowRuns } from '../models/platform.js';
+import { badRequest, notFound, forbidden } from '../core/errors.js';
+import crypto from 'node:crypto';
+import { getDb } from '../core/db.js';
+import { listWorkflows, getWorkflow, createWorkflow, updateWorkflow, deleteWorkflow, listWorkflowRuns, listWorkflowVersions } from '../models/platform.js';
 import { runWorkflow, cancelWorkflowRun } from '../automation/engine.js';
 import { recordAudit } from '../models/audit.js';
 import { jsonGet, jsonSet } from '../core/util.js';
@@ -66,10 +68,53 @@ automationRouter.post('/workflows/:id/run', ...write, asyncHandler(async (req, r
   const w = getWorkflow(req.org!.id, req.params.id);
   if (!w) throw notFound('Workflow not found');
   const triggerData = (req.body?.trigger_data as Record<string, unknown>) || {};
-  const result = await runWorkflow(req.org!.id, w, { ...triggerData, manual: true });
+  const idemKey = typeof req.body?.idempotency_key === 'string' ? req.body.idempotency_key : undefined;
+  const result = await runWorkflow(req.org!.id, w, { ...triggerData, manual: true }, { idempotencyKey: idemKey });
   recordAudit({ orgId: req.org!.id, userId: req.user!.id, action: 'workflow.run', entity: 'workflow', entityId: w.id, meta: { status: result.status } });
   json(res, 200, { runId: result.runId, status: result.status, log: result.log });
 }));
+
+automationRouter.get('/workflows/:id/versions', requireUser, requireOrg, asyncHandler(async (req, res) => {
+  const w = getWorkflow(req.org!.id, req.params.id);
+  if (!w) throw notFound('Workflow not found');
+  json(res, 200, { items: listWorkflowVersions(req.org!.id, w.id), current_version: w.version ?? 1 });
+}));
+
+/** External inbound webhook trigger. The caller must sign the raw body with
+ * HMAC-SHA256 using the workflow's webhook_secret; the timestamp header is
+ * checked for replay (5-minute window) and the delivery id is idempotent. */
+automationRouter.post('/webhook/:workflowId', asyncHandler(async (req, res) => {
+  const rawBody = (req as unknown as { rawBody?: Buffer }).rawBody;
+  const secret = String(req.header('x-enjaz-webhook-secret') || process.env.WEBHOOK_SECRET || '');
+  const signature = String(req.header('x-enjaz-signature') || req.header('x-signature') || '');
+  const timestampHeader = String(req.header('x-enjaz-timestamp') || '');
+  const deliveryHeader = String(req.header('x-enjaz-delivery-id') || '');
+  const deliveryId: string | undefined = deliveryHeader || undefined;
+  const workflow = getWorkflowByIdPublic(req.params.workflowId);
+  if (!workflow || workflow.status !== 'active') throw notFound('Webhook workflow not found or not active');
+  const trigger = jsonGet<Record<string, unknown>>(workflow.trigger, {});
+  if (trigger.type !== 'webhook') throw badRequest('Workflow trigger is not a webhook');
+  const expectedSecret = String(trigger.webhook_secret || secret);
+  if (!expectedSecret) throw badRequest('No webhook secret configured for this workflow');
+  const ts = Number(timestampHeader);
+  if (!timestampHeader || !Number.isFinite(ts) || Math.abs(Date.now() - ts) > 5 * 60 * 1000) {
+    throw badRequest('Missing or stale x-enjaz-timestamp header (replay protection)');
+  }
+  const mac = crypto.createHmac('sha256', expectedSecret).update(rawBody ?? Buffer.alloc(0)).digest('hex');
+  const provided = signature.startsWith('sha256=') ? signature.slice('sha256='.length) : signature;
+  const ok = provided.length === mac.length && crypto.timingSafeEqual(Buffer.from(provided), Buffer.from(mac));
+  if (!ok) throw forbidden('Invalid webhook signature');
+  const triggerData = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  const result = await runWorkflow(workflow.org_id, workflow, { ...triggerData, webhook: true }, { idempotencyKey: deliveryId });
+  recordAudit({ orgId: workflow.org_id, userId: undefined, action: 'workflow.webhook', entity: 'workflow', entityId: workflow.id, meta: { status: result.status, deliveryId: deliveryId ?? '' } });
+  json(res, 200, { runId: result.runId, status: result.status });
+}));
+
+type WorkflowWithOrg = ReturnType<typeof getWorkflow> & { org_id: string };
+function getWorkflowByIdPublic(id: string): WorkflowWithOrg | undefined {
+  const row = getDb().prepare('SELECT * FROM workflows WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  return row as unknown as WorkflowWithOrg | undefined;
+}
 
 automationRouter.get('/runs', requireUser, requireOrg, asyncHandler(async (req, res) => {
   const limit = Math.min(Math.max(parseInt(String(req.query.limit || '50'), 10) || 50, 1), 200);

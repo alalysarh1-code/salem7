@@ -105,6 +105,42 @@ function pick(results: ToolResult[], tool: string): ToolResult | undefined {
   return results.find((r) => r.tool === tool && r.ok);
 }
 
+export interface ObjectiveStep {
+  tool: string;
+  input: Record<string, unknown>;
+  /** Runner-level expansion: create one follow-up task per at-risk deal from a prior analyze step. */
+  expand?: 'at_risk_followups';
+}
+
+/**
+ * Deterministic internal-task planner for AI Agents (kind=ai_agent).
+ * This is the rules planner — NOT an LLM. Model providers polish the final
+ * summary text (see polishWithMeta); tool selection stays grounded and
+ * auditable, and every step executes through the same authorized tool
+ * registry as customer-facing runs.
+ */
+export function planForObjective(objective: string): ObjectiveStep[] {
+  const t = objective.toLowerCase();
+  const mentionsPipeline = /pipeline|opportunit|deal|sales|forecast|صفق|مبيعات|فرص/.test(t);
+  const mentionsRisk = /risk|at-?risk|خطر|معرض|ستال|stale|inactive|قديم/.test(t);
+  const mentionsFollowup = /follow.?up|task|remind|call|متابع|مهام|تذكير/.test(t);
+  const mentionsReport = /report|summary|summarize|ملخص|تقرير|تحليل|analy/.test(t);
+  const steps: ObjectiveStep[] = [];
+  if (mentionsPipeline || mentionsRisk || mentionsFollowup) {
+    steps.push({ tool: 'analyze_pipeline', input: {} });
+  }
+  if (mentionsFollowup || mentionsRisk) {
+    steps.push({ tool: 'crm_create_task', input: {}, expand: 'at_risk_followups' });
+  }
+  if (mentionsReport && !steps.length) {
+    steps.push({ tool: 'generate_report', input: { scope: 'summary' } });
+  }
+  if (!steps.length) {
+    steps.push({ tool: 'generate_report', input: { scope: 'summary' } });
+  }
+  return steps;
+}
+
 export function composeReply(analysis: Analysis, results: ToolResult[], ctx: ComposeCtx): string {
   const ar = ctx.locale === 'ar';
   const L = (en: string, arText: string) => (ar ? arText : en);

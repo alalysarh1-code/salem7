@@ -4,7 +4,8 @@ import { listWorkflows, getWorkflow, lastWorkflowRunAt, getIntegrationById, type
 import { getAdapter } from '../connect/channels.js';
 import { config } from '../core/config.js';
 import { runAgentMessage } from '../ai/engine.js';
-import { getInstalledAgent } from '../models/agents.js';
+import { getInstalledAgent, createApproval } from '../models/agents.js';
+import { isSafeOutboundUrl } from '../core/security.js';
 import { repo } from '../models/repo.js';
 import { logger } from '../core/logger.js';
 
@@ -17,7 +18,7 @@ const CRM_ENTITY_REPOS: Record<string, ReturnType<typeof repo>> = {
 };
 
 export interface WorkflowStep {
-  type: 'condition' | 'create_task' | 'create_lead' | 'notify' | 'delegate_agent' | 'action' | 'delay' | 'update_record' | 'send_webhook';
+  type: 'condition' | 'create_task' | 'create_lead' | 'notify' | 'delegate_agent' | 'action' | 'delay' | 'update_record' | 'send_webhook' | 'request_approval' | 'call_api';
   title?: string; message?: string; agent_id?: string; tool?: string; input?: Record<string, unknown>;
   ms?: number; ifCondition?: 'true' | 'false';
   check?: { source?: string; field?: string; op?: string; value?: unknown };
@@ -43,7 +44,7 @@ function evalCondition(ctxData: Record<string, unknown>, check: WorkflowStep['ch
   }
 }
 
-async function executeStep(orgId: string, step: WorkflowStep, triggerData: Record<string, unknown>, conditionResult: boolean | null): Promise<{ ok: boolean; detail: string }> {
+async function executeStep(orgId: string, step: WorkflowStep, triggerData: Record<string, unknown>, conditionResult: boolean | null, runId = '', stepIndex = 0): Promise<{ ok: boolean; detail: string; suspended?: boolean; approvalId?: string }> {
   switch (step.type) {
     case 'condition': {
       const result = evalCondition(triggerData, step.check);
@@ -105,6 +106,30 @@ async function executeStep(orgId: string, step: WorkflowStep, triggerData: Recor
       const delivery = await getAdapter(integration.type).send(integration, to, text);
       return { ok: delivery.status === 'sent', detail: `Delivery via ${integration.type}: ${delivery.status} — ${delivery.detail}` };
     }
+    case 'request_approval': {
+      const approvalId = createApproval(orgId, null, null, 'workflow', {
+        workflow_run_id: runId, step_index: stepIndex,
+        title: String(step.title || 'Workflow approval needed'),
+        message: String(step.message || 'A workflow step requires human approval before continuing.'),
+      });
+      return { ok: true, suspended: true, approvalId, detail: `Approval requested (#${approvalId}) — run paused until a human decides` };
+    }
+    case 'call_api': {
+      const url = String(step.url || '');
+      if (!url || !isSafeOutboundUrl(url)) {
+        return { ok: false, detail: 'call_api URL missing or rejected by the SSRF guard (public http/https only).' };
+      }
+      const method = String(step.method || 'POST').toUpperCase();
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (step.headers && typeof step.headers === 'object') {
+        for (const [k, v] of Object.entries(step.headers as Record<string, unknown>)) headers[k] = String(v);
+      }
+      const init: RequestInit = { method, headers, signal: AbortSignal.timeout(15000) };
+      if (method !== 'GET' && step.body !== undefined) init.body = typeof step.body === 'string' ? step.body : JSON.stringify(step.body);
+      const res = await fetch(url, init);
+      const text = (await res.text().catch(() => '')).slice(0, 200);
+      return { ok: res.ok, detail: `External API ${method} ${url} → ${res.status}${text ? ` ${text}` : ''}` };
+    }
     case 'action': {
       activitiesRepo.create(orgId, { type: 'workflow_action', subject: String(step.title || step.tool || 'action'), body: jsonSet(step.input ?? {}) });
       return { ok: true, detail: `Action ${String(step.tool || '')} recorded` };
@@ -133,20 +158,22 @@ export function cancelWorkflowRun(orgId: string, runId: string): { ok: boolean; 
   return { ok: true };
 }
 
-export async function runWorkflow(orgId: string, workflow: Workflow, triggerData: Record<string, unknown> = {}): Promise<{ runId: string; status: string; log: unknown[] }> {
-  const runId = uid('wfr');
+export interface RunWorkflowOpts { idempotencyKey?: string }
+
+interface StepOutcome { status: string; log: Array<Record<string, unknown>>; suspendedAt?: number }
+
+async function executeSteps(
+  orgId: string, workflow: Workflow, runId: string, triggerData: Record<string, unknown>,
+  startIndex: number, initialLog: Array<Record<string, unknown>>, initialCondition: boolean | null, startedAt: number,
+): Promise<StepOutcome> {
   const steps = jsonGet<WorkflowStep[]>(workflow.steps, []);
-  const log: Array<Record<string, unknown>> = [];
-  let conditionResult: boolean | null = null;
+  const log = [...initialLog];
+  let conditionResult: boolean | null = initialCondition;
   let status = 'success';
-  const startedAt = now();
   const trigger = jsonGet<Record<string, unknown>>(workflow.trigger, {});
   const timeoutMs = typeof trigger.timeoutMs === 'number' && trigger.timeoutMs > 0 ? Math.min(trigger.timeoutMs, 600000) : config.workflowTimeoutMs;
-  activeRuns.set(runId, { orgId, cancelled: false });
-  getDb().prepare('INSERT INTO workflow_runs (id, org_id, workflow_id, status, trigger_data, log, started_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-    .run(runId, orgId, workflow.id, 'running', jsonSet(triggerData), '[]', startedAt);
 
-  for (let i = 0; i < steps.length; i++) {
+  for (let i = startIndex; i < steps.length; i++) {
     if (activeRuns.get(runId)?.cancelled) {
       status = 'cancelled';
       log.push({ step: i + 1, type: steps[i].type, status: 'cancelled', detail: 'Run cancelled by user', at: now() });
@@ -167,11 +194,17 @@ export async function runWorkflow(orgId: string, workflow: Workflow, triggerData
     }
     let lastErr = '';
     let ok = false;
-    for (let attempt = 1; attempt <= 2 && !ok; attempt++) {
+    let suspended = false;
+    for (let attempt = 1; attempt <= 2 && !ok && !suspended; attempt++) {
       try {
-        const r = await executeStep(orgId, step, triggerData, conditionResult);
+        const r = await executeStep(orgId, step, triggerData, conditionResult, runId, i);
         ok = r.ok;
         lastErr = r.detail;
+        if (r.suspended) {
+          suspended = true;
+          log.push({ step: i + 1, type: step.type, status: 'waiting_approval', detail: r.detail, approval_id: r.approvalId ?? null, attempt, at: now() });
+          break;
+        }
         if (step.type === 'condition') {
           conditionResult = evalCondition(triggerData, step.check);
         }
@@ -183,14 +216,71 @@ export async function runWorkflow(orgId: string, workflow: Workflow, triggerData
         log.push({ step: i + 1, type: step.type, status: 'failed', detail: lastErr, attempt, at: now() });
       }
     }
+    if (suspended) {
+      return { status: 'waiting_approval', log, suspendedAt: i };
+    }
     if (!ok && step.type === 'condition') conditionResult = false;
   }
+  return { status, log };
+}
 
+export async function runWorkflow(orgId: string, workflow: Workflow, triggerData: Record<string, unknown> = {}, opts: RunWorkflowOpts = {}): Promise<{ runId: string; status: string; log: unknown[] }> {
+  const idempotencyKey = opts.idempotencyKey || (typeof triggerData.event_id === 'string' ? triggerData.event_id : undefined);
+  if (idempotencyKey) {
+    const existing = getDb().prepare('SELECT id, status FROM workflow_runs WHERE workflow_id = ? AND idempotency_key = ? ORDER BY started_at DESC LIMIT 1').get(workflow.id, idempotencyKey) as { id: string; status: string } | undefined;
+    if (existing) {
+      logger.info('duplicate workflow run skipped (idempotency)', { orgId, workflowId: workflow.id, idempotencyKey, existingRunId: existing.id });
+      const row = getDb().prepare('SELECT log FROM workflow_runs WHERE id = ?').get(existing.id) as { log: string } | undefined;
+      return { runId: existing.id, status: existing.status, log: row ? jsonGet(row.log, []) : [] };
+    }
+  }
+  const runId = uid('wfr');
+  const startedAt = now();
+  activeRuns.set(runId, { orgId, cancelled: false });
+  getDb().prepare('INSERT INTO workflow_runs (id, org_id, workflow_id, status, trigger_data, log, started_at, idempotency_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(runId, orgId, workflow.id, 'running', jsonSet(triggerData), '[]', startedAt, idempotencyKey ?? null);
+
+  const outcome = await executeSteps(orgId, workflow, runId, triggerData, 0, [], null, startedAt);
   activeRuns.delete(runId);
-  getDb().prepare('UPDATE workflow_runs SET status = ?, log = ?, finished_at = ? WHERE id = ?')
-    .run(status, jsonSet(log), now(), runId);
-  logger.info('workflow run complete', { orgId, workflowId: workflow.id, runId, status });
-  return { runId, status, log };
+  if (outcome.status === 'waiting_approval' && outcome.suspendedAt !== undefined) {
+    getDb().prepare('UPDATE workflow_runs SET status = ?, log = ?, context = ?, finished_at = NULL WHERE id = ?')
+      .run('waiting_approval', jsonSet(outcome.log), jsonSet({ nextStepIndex: outcome.suspendedAt + 1, conditionResult: null }), runId);
+  } else {
+    getDb().prepare('UPDATE workflow_runs SET status = ?, log = ?, finished_at = ? WHERE id = ?')
+      .run(outcome.status, jsonSet(outcome.log), now(), runId);
+  }
+  logger.info('workflow run complete', { orgId, workflowId: workflow.id, runId, status: outcome.status });
+  return { runId, status: outcome.status, log: outcome.log };
+}
+
+/** Resume a run paused at a request_approval step after a human decision. */
+export async function resumeWorkflowRun(orgId: string, runId: string, approved: boolean): Promise<{ ok: boolean; status?: string; reason?: string }> {
+  const row = getDb().prepare('SELECT * FROM workflow_runs WHERE org_id = ? AND id = ?').get(orgId, runId) as Record<string, unknown> | undefined;
+  if (!row || row.status !== 'waiting_approval') return { ok: false, reason: 'Run is not waiting for approval.' };
+  const workflowId = String(row.workflow_id || '');
+  const workflow = getWorkflow(orgId, workflowId);
+  if (!workflow) return { ok: false, reason: 'Workflow not found.' };
+  const context = jsonGet<{ nextStepIndex?: number; conditionResult?: boolean | null }>(row.context, {});
+  const log = jsonGet<Array<Record<string, unknown>>>(row.log, []);
+  if (!approved) {
+    log.push({ step: (context.nextStepIndex ?? 0), type: 'request_approval', status: 'rejected', detail: 'Approval rejected by human — run stopped', at: now() });
+    getDb().prepare('UPDATE workflow_runs SET status = ?, log = ?, finished_at = ? WHERE id = ?').run('failed', jsonSet(log), now(), runId);
+    return { ok: true, status: 'failed' };
+  }
+  const triggerData = jsonGet<Record<string, unknown>>(row.trigger_data, {});
+  activeRuns.set(runId, { orgId, cancelled: false });
+  log.push({ step: context.nextStepIndex ?? 0, type: 'request_approval', status: 'approved', detail: 'Approval granted — resuming run', at: now() });
+  const outcome = await executeSteps(orgId, workflow, runId, triggerData, Number(context.nextStepIndex || 0), log, context.conditionResult ?? null, now());
+  activeRuns.delete(runId);
+  if (outcome.status === 'waiting_approval' && outcome.suspendedAt !== undefined) {
+    getDb().prepare('UPDATE workflow_runs SET status = ?, log = ?, context = ? WHERE id = ?')
+      .run('waiting_approval', jsonSet(outcome.log), jsonSet({ nextStepIndex: outcome.suspendedAt + 1, conditionResult: null }), runId);
+  } else {
+    getDb().prepare('UPDATE workflow_runs SET status = ?, log = ?, finished_at = ? WHERE id = ?')
+      .run(outcome.status, jsonSet(outcome.log), now(), runId);
+  }
+  logger.info('workflow run resumed', { orgId, workflowId, runId, status: outcome.status });
+  return { ok: true, status: outcome.status };
 }
 
 /** Emit a domain event; matching active workflows run automatically. */
@@ -217,7 +307,7 @@ export async function emitEvent(orgId: string, event: string, data: Record<strin
           continue;
         }
       }
-      await runWorkflow(orgId, w, { event, event_id: eventId ?? undefined, data, customer: data.customer_identifier ?? data.contact_id ?? 'system' });
+      await runWorkflow(orgId, w, { event, event_id: eventId ?? undefined, data, customer: data.customer_identifier ?? data.contact_id ?? 'system' }, { idempotencyKey: eventId ?? undefined });
     }
   } catch (e) {
     logger.warn('workflow emit failed', { orgId, event, error: e instanceof Error ? e.message : String(e) });
