@@ -1,9 +1,14 @@
 import { z } from 'zod';
 import { contactsRepo, leadsRepo, opportunitiesRepo, tasksRepo, ticketsRepo, productsRepo, quotationsRepo, companiesRepo } from '../models/repo.js';
 import { repo } from '../models/repo.js';
-import { listKnowledgeSources } from '../models/agents.js';
+import { searchKnowledgeSources } from '../models/agents.js';
 import { createApproval } from '../models/agents.js';
-import { jsonGet, uid, now } from '../core/util.js';
+import { now } from '../core/util.js';
+import { config } from '../core/config.js';
+import { sendEmailMessage } from '../connect/channels.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
 
 const activitiesRepo = repo('activities');
 
@@ -58,25 +63,16 @@ function findContactByIdentifier(orgId: string, identifier: string) {
 
 const knowledgeSearch: ToolDef = {
   name: 'knowledge_search',
-  description: 'Search the company knowledge base (policies, FAQs, hours, products) for grounded answers.',
+  description: 'Search the company knowledge base (policies, FAQs, hours, products) for grounded answers with source attribution.',
   permission: 'knowledge:read',
   schema: z.object({ query: z.string().min(1) }),
   async handler(ctx, input) {
     const query = String(input.query || '');
-    const terms = query.toLowerCase().split(/\s+/).filter((t) => t.length > 2);
-    const sources = listKnowledgeSources(ctx.orgId, ctx.agentId);
-    const hits: Array<{ name: string; excerpt: string }> = [];
-    for (const s of sources) {
-      const content = jsonGet(s.content as string, {}) as Record<string, unknown>;
-      const text = typeof content.text === 'string' ? content.text : JSON.stringify(content);
-      const lower = text.toLowerCase();
-      const score = terms.reduce((acc, t) => acc + (lower.includes(t) ? 1 : 0), 0);
-      if (score > 0 || hits.length < 2) {
-        const idx = terms.length ? lower.indexOf(terms.find((t) => lower.includes(t)) || '') : 0;
-        hits.push({ name: String(s.name), excerpt: text.slice(Math.max(0, idx), Math.max(0, idx) + 320) });
-      }
-    }
-    return { ok: true, tool: 'knowledge_search', data: { query, hits } };
+    const hits = searchKnowledgeSources(ctx.orgId, ctx.agentId, query, 5);
+    return {
+      ok: true, tool: 'knowledge_search',
+      data: { query, hits: hits.map((h) => ({ name: h.name, type: h.type, score: h.score, excerpt: h.excerpt })) },
+    };
   },
 };
 
@@ -279,19 +275,84 @@ const escalate: ToolDef = {
 
 const sendEmail: ToolDef = {
   name: 'send_email',
-  description: 'Send an outbound email to a customer. Sensitive: routed through human approval unless auto-approved for this agent.',
+  description: 'Send an outbound email to a customer via the configured SMTP provider. Sensitive: routed through human approval unless auto-approved for this agent. If SMTP is not configured the tool reports failure and the message is NOT sent.',
   permission: 'email:send',
   sensitive: true,
   schema: z.object({ to: z.string().min(3), subject: z.string().min(1), body: z.string().min(1) }),
   async handler(ctx, input) {
-    // Real behaviour: record the approved outbound message in CRM activities.
-    // Actual SMTP delivery activates when an email provider is configured;
-    // until then the message is stored and flagged provider_pending.
+    const to = String(input.to);
+    const subject = String(input.subject);
+    const body = String(input.body);
+    const delivery = await sendEmailMessage({ to, subject, text: body });
+    if (!delivery.delivered) {
+      activitiesRepo.create(ctx.orgId, {
+        type: 'email_not_sent', subject, body,
+        related_type: 'email_failed', owner_id: ctx.actorUserId ?? null,
+      });
+      return {
+        ok: false, tool: 'send_email',
+        error: delivery.detail || 'Email was not sent.',
+        data: { to, subject, delivery: delivery.status === 'pending_credentials' ? 'not_sent_no_provider' : 'send_failed' },
+      };
+    }
     activitiesRepo.create(ctx.orgId, {
-      type: 'email', subject: String(input.subject), body: String(input.body),
+      type: 'email', subject, body,
       related_type: 'email_outbound', owner_id: ctx.actorUserId ?? null,
     });
-    return { ok: true, tool: 'send_email', data: { to: input.to, subject: input.subject, delivery: 'queued_pending_provider' } };
+    return {
+      ok: true, tool: 'send_email',
+      data: { to, subject, delivery: 'sent', provider_message_id: delivery.providerMessageId ?? null },
+    };
+  },
+};
+
+const generateDocument: ToolDef = {
+  name: 'generate_document',
+  description: 'Generate a real business document (Markdown report) from live CRM data, store it in the tenant document area, and record it in CRM activities with a SHA-256 fingerprint.',
+  permission: 'report:generate',
+  schema: z.object({ title: z.string().min(3).max(120), scope: z.string().optional() }),
+  async handler(ctx, input) {
+    const title = String(input.title);
+    const counts = {
+      contacts: contactsRepo.count(ctx.orgId),
+      companies: companiesRepo.count(ctx.orgId),
+      leads: leadsRepo.count(ctx.orgId),
+      opportunities: opportunitiesRepo.count(ctx.orgId),
+      open_tickets: ticketsRepo.count(ctx.orgId, { status: 'open' }),
+      open_tasks: tasksRepo.count(ctx.orgId, { status: 'open' }),
+      products: productsRepo.count(ctx.orgId),
+    };
+    const lines = [
+      `# ${title}`,
+      '',
+      `Generated by ${ctx.agentName} via ENJAZ FORCE on ${new Date().toISOString()}`,
+      `Scope: ${String(input.scope || 'summary')}`,
+      '',
+      '## Live business summary',
+      ...Object.entries(counts).map(([k, v]) => `- ${k}: ${v}`),
+      '',
+      '## Notes',
+      '- Figures are live counts from the CRM at generation time.',
+      '- This document was produced by an authorized AI employee tool execution and recorded in the activity history.',
+      '',
+    ];
+    const content = lines.join('\n');
+    const orgSegment = ctx.orgId.replace(/[^A-Za-z0-9_-]/g, '-');
+    const dir = path.join(config.documentsPath, orgSegment);
+    fs.mkdirSync(dir, { recursive: true });
+    const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'document';
+    const filename = `${slug}-${new Date().toISOString().replace(/[:.]/g, '-')}.md`;
+    const fullPath = path.join(dir, filename);
+    fs.writeFileSync(fullPath, content, 'utf8');
+    const sha256 = crypto.createHash('sha256').update(content).digest('hex');
+    activitiesRepo.create(ctx.orgId, {
+      type: 'document', subject: title, body: `Document generated at documents/${orgSegment}/${filename} (sha256 ${sha256.slice(0, 16)}…)`,
+      related_type: 'generated_document', owner_id: ctx.actorUserId ?? null,
+    });
+    return {
+      ok: true, tool: 'generate_document',
+      data: { title, path: `documents/${orgSegment}/${filename}`, filename, sha256, bytes: Buffer.byteLength(content) },
+    };
   },
 };
 
@@ -311,6 +372,7 @@ export const TOOL_REGISTRY: Record<string, ToolDef> = {
   generate_report: generateReport,
   escalate_to_human: escalate,
   send_email: sendEmail,
+  generate_document: generateDocument,
 };
 
 export function listTools(): Array<{ name: string; description: string; permission: string; sensitive: boolean }> {
@@ -345,5 +407,3 @@ export async function executeTool(ctx: ToolContext, toolName: string, rawInput: 
     return { ok: false, tool: toolName, error: e instanceof Error ? e.message : 'Tool execution failed.' };
   }
 }
-
-export { uid as _uidUnused };

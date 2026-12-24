@@ -30,6 +30,7 @@ export const config = {
   sessionSecret: str('SESSION_SECRET', 'dev-insecure-secret-change-me'),
   jwtIssuer: str('JWT_ISSUER', 'enjaz-force'),
   databasePath: path.resolve(process.cwd(), str('DATABASE_PATH', './data/enjaz.db')),
+  documentsPath: path.resolve(process.cwd(), str('DOCUMENTS_PATH', './data/documents')),
   /* Postgres connection string (production target). Runtime currently uses
      SQLite locally; see src/core/postgres.ts + db/migrations/postgres/. */
   databaseUrl: str('DATABASE_URL'),

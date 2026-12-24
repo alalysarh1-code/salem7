@@ -1,9 +1,9 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { asyncHandler, requireUser, requireOrg, requireCap, json } from '../core/api.js';
-import { badRequest, notFound } from '../core/errors.js';
+import { badRequest, notFound, forbidden } from '../core/errors.js';
 import { listTemplates, getTemplateBySlug, listReviews, addReview, createInstalledAgent, listInstalledAgents } from '../models/agents.js';
-import { createAgentSubscription, createInvoice, recordBillingEvent } from '../models/platform.js';
+import { createAgentSubscription, createInvoice, recordBillingEvent, getOrgPlanLimits } from '../models/platform.js';
 import { recordAudit } from '../models/audit.js';
 import { jsonGet } from '../core/util.js';
 
@@ -60,6 +60,12 @@ storeRouter.post('/templates/:slug/install', requireUser, requireOrg, requireCap
   if (!t || t.status !== 'published') throw notFound('Employee template not found');
   const parsed = installSchema.safeParse(req.body ?? {});
   const body = parsed.success ? parsed.data : {};
+  // Plan enforcement: employee-count limit from the org subscription.
+  const { limits } = getOrgPlanLimits(req.org!.id);
+  const employeeCap = typeof limits.employees === 'number' ? limits.employees : -1;
+  if (employeeCap > 0 && listInstalledAgents(req.org!.id).length >= employeeCap) {
+    throw forbidden(`Plan limit reached: your subscription allows at most ${employeeCap} digital employees. Upgrade from Billing to install more.`);
+  }
   const agent = createInstalledAgent(req.org!.id, {
     template_id: t.id,
     name: body.name || `${t.name} — ${req.org!.name}`,

@@ -38,7 +38,7 @@ const state = {
   user: null, org: null, orgs: [], membership: null,
   locale: localStorage.getItem('enf_locale') || 'en',
   theme: localStorage.getItem('enf_theme') || 'dark',
-  route: 'dashboard', crmEntity: 'contacts',
+  route: 'dashboard', crmEntity: 'contacts', crmSort: 'created_at', crmDir: 'DESC',
   storeQuery: '', storeCategory: '', storeSector: '',
 };
 const $ = (s, el) => (el || document).querySelector(s);
@@ -231,7 +231,12 @@ function emptyRow(cols) { return `<tr><td colspan="${cols}"><div class="empty">$
 
 /* =============== dashboard =============== */
 async function viewDashboard(v) {
-  const d = await api('/api/crm/dashboard');
+  const [d, notif] = await Promise.all([
+    api('/api/crm/dashboard'),
+    api('/api/crm/notifications').catch(() => ({ counts: { total: 0 }, items: [] })),
+  ]);
+  const notifItems = (notif.items || []).slice(0, 8);
+  const notifHtml = notifItems.length ? `<div class="card" style="margin-bottom:16px;border-inline-start:4px solid var(--warn)"><h3>🔔 ${esc(isAr() ? 'تنبيهات تحتاج انتباهك' : 'Needs attention')} (${esc(notif.counts.total)})</h3>${notifItems.map((n) => `<div>• <span class="badge warn">${esc(n.kind)}</span> ${esc(n.title)}</div>`).join('')}</div>` : '';
   const c = d.counts;
   const cards = [
     [isAr() ? 'جهات الاتصال' : 'Contacts', c.contacts], [isAr() ? 'الشركات' : 'Companies', c.companies],
@@ -243,6 +248,7 @@ async function viewDashboard(v) {
   const activity = (d.recentActivity || []).map((a) => `<tr><td>${esc(fmtDate(a.created_at))}</td><td>${esc(a.action)}</td><td>${esc(a.entity)}</td><td class="mono">${esc(a.entity_id || '')}</td></tr>`).join('');
   v.innerHTML = `
     <div class="grid cols-4">${cards.map(([l, n]) => statCard(l, n)).join('')}</div>
+    ${notifHtml}
     <h3 class="section-title">${esc(isAr() ? 'مسار المبيعات' : 'Sales pipeline')}</h3>
     <div class="card">${pipeline}</div>
     <h3 class="section-title">${esc(isAr() ? 'أحدث النشاطات' : 'Recent activity')}</h3>
@@ -347,6 +353,8 @@ async function viewCrm(v) {
     <div class="toolbar">
       <input type="search" id="crmSearch" placeholder="${esc(t('search'))}…" />
       <button class="btn" id="crmSearchBtn" type="button">${esc(t('search'))}</button>
+      <select id="crmSort" aria-label="Sort">${['created_at', 'updated_at', 'name', 'amount', 'score', 'price', 'total', 'due_date'].map((f) => `<option value="${f}" ${state.crmSort === f ? 'selected' : ''}>${f}</option>`).join('')}</select>
+      <select id="crmDir" aria-label="Direction"><option value="DESC" ${state.crmDir === 'DESC' ? 'selected' : ''}>↓</option><option value="ASC" ${state.crmDir === 'ASC' ? 'selected' : ''}>↑</option></select>
       <span class="spacer"></span>
       <button class="btn ghost" id="crmExportBtn" type="button">${isAr() ? 'تصدير JSON' : 'Export JSON'}</button>
       <button class="btn ghost" id="crmImportBtn" type="button">${isAr() ? 'استيراد JSON' : 'Import JSON'}</button>
@@ -358,7 +366,9 @@ async function viewCrm(v) {
   $$('[data-ent]', v).forEach((b) => b.onclick = () => { state.crmEntity = b.dataset.ent; navigate('crm'); });
   let itemsCache = [];
   async function load(q) {
-    const path = `/api/crm/${entity}` + (q ? `?search=${encodeURIComponent(q)}` : '?limit=100');
+    const params = new URLSearchParams({ limit: '100', sort: state.crmSort, dir: state.crmDir });
+    if (q) params.set('search', q);
+    const path = `/api/crm/${entity}?${params.toString()}`;
     const d = await api(path);
     itemsCache = d.items || [];
     const body = $('#crmBody');
@@ -393,6 +403,8 @@ async function viewCrm(v) {
     load(q);
   };
   $('#crmSearch').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#crmSearchBtn').click(); });
+  $('#crmSort').onchange = (e) => { state.crmSort = e.target.value; load($('#crmSearch').value); };
+  $('#crmDir').onchange = (e) => { state.crmDir = e.target.value; load($('#crmSearch').value); };
   $('#crmAddBtn').onclick = () => openCrmForm(entity, null);
   $('#crmExportBtn').onclick = async () => {
     const d = await api(`/api/crm/export?entity=${entity}`);
@@ -561,6 +573,12 @@ async function viewStudio(v) {
         <label><span>${esc(isAr() ? 'اسم الموظف' : 'Employee name')}</span><input id="stName" placeholder="${esc(isAr() ? 'مثال: مساعد حجوزات المطعم' : 'e.g. Restaurant Booking Assistant')}"></label>
         <label><span>${esc(isAr() ? 'تعليمات النظام' : 'System instruction')}</span><textarea id="stInstr"></textarea></label>
         <label><span>${esc(isAr() ? 'الميزانية الشهرية ($)' : 'Monthly budget ($)')}</span><input id="stBudget" type="number" min="0" value="0"></label>
+        <div class="grid cols-2">
+          <label><span>${esc(isAr() ? 'مزود الذكاء' : 'AI provider')}</span><select id="stProvider"><option value="rules">rules (built-in)</option><option value="openai">openai-compatible</option></select></label>
+          <label><span>${esc(isAr() ? 'النموذج' : 'Model')}</span><input id="stModel" placeholder="gpt-4o-mini"></label>
+        </div>
+        <label><span>${esc(isAr() ? 'سياسة الموافقات' : 'Approval policy')}</span><select id="stPolicy"><option value="sensitive">${esc(isAr() ? 'موافقة بشرية للإجراءات الحساسة' : 'Human approval for sensitive actions')}</option><option value="auto">${esc(isAr() ? 'تنفيذ تلقائي (موثوق)' : 'Auto-execute (trusted)')}</option></select></label>
+        <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="stMemory" checked style="width:auto"><span style="margin:0">${esc(isAr() ? 'تفعيل ذاكرة المحادثة' : 'Enable conversation memory')}</span></label>
         <p class="hint" style="margin-top:8px">${esc(isAr() ? 'الصلاحيات والأدوات المفعّلة' : 'Enabled permissions & tools')}</p>
         <div class="grid cols-2" style="max-height:190px;overflow:auto">
           ${tools.map((x) => `<label style="display:flex;gap:8px;align-items:center;margin:0"><input type="checkbox" class="stTool" value="${esc(x.name)}" style="width:auto" ${x.sensitive ? '' : 'checked'}><span>${esc(x.name)} <span class="hint">(${esc(x.permission)})</span></span></label>`).join('')}
@@ -575,11 +593,21 @@ async function viewStudio(v) {
   $('#stCreate').onclick = async () => {
     const name = $('#stName').value.trim();
     if (!name) return toast(isAr() ? 'أدخل اسم الموظف' : 'Enter an employee name', 'err');
-    const toolOverrides = $$('.stTool').filter((c) => c.checked).map((c) => c.value);
+    const checkedNames = new Set($$('.stTool').filter((c) => c.checked).map((c) => c.value));
+    const toolOverrides = [...checkedNames];
+    const derivedPermissions = [...new Set(tools.filter((x) => checkedNames.has(x.name)).map((x) => x.permission))];
+    const autoApproveTools = $('#stPolicy').value === 'auto' ? tools.filter((x) => x.sensitive && checkedNames.has(x.name)).map((x) => x.name) : [];
     try {
-      const r = await api('/api/workforce/agents', { method: 'POST', body: {
-        name, config: { instructions: $('#stInstr').value, channels: ['web_chat', 'test'], language: state.locale },
-        permissions: ['*'], tool_overrides: toolOverrides, monthly_budget: Number($('#stBudget').value || 0),
+      await api('/api/workforce/agents', { method: 'POST', body: {
+        name,
+        config: {
+          instructions: $('#stInstr').value, channels: ['web_chat', 'test'], language: state.locale,
+          ai_provider: $('#stProvider').value, ai_model: $('#stModel').value.trim() || undefined,
+          approval_policy: $('#stPolicy').value, autoApproveTools,
+          memory_enabled: $('#stMemory').checked,
+        },
+        permissions: derivedPermissions.length ? derivedPermissions : ['knowledge:read'],
+        tool_overrides: toolOverrides, monthly_budget: Number($('#stBudget').value || 0),
       }});
       toast(isAr() ? 'تم إنشاء الموظف — فعّله من «القوة العاملة»' : 'Employee created — activate it from Workforce', 'ok');
       render();
@@ -594,6 +622,11 @@ function openAgentConfig(agent, tools) {
   const html = `
     ${fld(isAr() ? 'الاسم' : 'Name', inp('name', agent.name))}
     ${fld(isAr() ? 'الميزانية الشهرية ($)' : 'Monthly budget ($)', inp('monthly_budget', agent.monthly_budget, 'number'))}
+    ${fld(isAr() ? 'تعليمات النظام' : 'System instructions', `<textarea name="instructions">${esc((agent.config || {}).instructions || '')}</textarea>`)}
+    ${fld(isAr() ? 'مزود الذكاء' : 'AI provider', sel('ai_provider', [{ v: 'rules', l: 'rules (built-in)' }, { v: 'openai', l: 'openai-compatible' }], (agent.config || {}).ai_provider || 'rules'))}
+    ${fld(isAr() ? 'النموذج' : 'Model', inp('ai_model', (agent.config || {}).ai_model || ''))}
+    ${fld(isAr() ? 'سياسة الموافقات' : 'Approval policy', sel('approval_policy', [{ v: 'sensitive', l: isAr() ? 'موافقة بشرية للإجراءات الحساسة' : 'Human approval for sensitive actions' }, { v: 'auto', l: isAr() ? 'تنفيذ تلقائي' : 'Auto-execute' }], ((agent.config || {}).autoApproveTools || []).length ? 'auto' : 'sensitive'))}
+    ${fld(isAr() ? 'الذاكرة' : 'Memory', `<label style="display:flex;gap:8px;align-items:center;margin:0"><input type="checkbox" name="memory_enabled" style="width:auto" ${(agent.config || {}).memory_enabled === false ? '' : 'checked'}><span>${esc(isAr() ? 'تفعيل ذاكرة المحادثة' : 'Enable conversation memory')}</span></label>`)}
     ${fld(isAr() ? 'الصلاحيات (كل سطر صلاحية، * = الكل)' : 'Permissions (one per line, * = all)', `<textarea name="permissions">${esc((agent.permissions || []).join('\n'))}</textarea>`)}
     <p class="hint">${esc(isAr() ? 'الأدوات المتاحة في القالب/الإعداد' : 'Tools available to this employee')}: ${(agent.tool_overrides || []).map((x) => `<span class="badge">${esc(x)}</span>`).join(' ')}</p>
     ${all.length ? `<p class="hint">${esc(isAr() ? 'كل الأدوات' : 'All tools')}: ${all.map((x) => `<span class="badge">${esc(x.name)}</span>`).join(' ')}</p>` : ''}`;
@@ -602,6 +635,15 @@ function openAgentConfig(agent, tools) {
       name: fd.get('name'),
       monthly_budget: Number(fd.get('monthly_budget') || 0),
       permissions: String(fd.get('permissions') || '').split('\n').map((s) => s.trim()).filter(Boolean),
+      config: {
+        ...(agent.config || {}),
+        instructions: fd.get('instructions'),
+        ai_provider: fd.get('ai_provider'),
+        ai_model: fd.get('ai_model') || undefined,
+        approval_policy: fd.get('approval_policy'),
+        autoApproveTools: fd.get('approval_policy') === 'auto' ? all.filter((x) => x.sensitive).map((x) => x.name) : [],
+        memory_enabled: !!fd.get('memory_enabled'),
+      },
     };
     await api(`/api/workforce/agents/${agent.id}`, { method: 'PATCH', body });
     toast(t('saved'), 'ok'); render();
@@ -610,23 +652,40 @@ function openAgentConfig(agent, tools) {
 function openKnowledge(agentId) {
   formModal(isAr() ? 'إضافة مصدر معرفة' : 'Add knowledge source', `
     ${fld(isAr() ? 'الاسم' : 'Name', inp('name', ''))}
-    ${fld(isAr() ? 'النوع' : 'Type', sel('type', ['faq', 'policy', 'product', 'hours', 'custom'].map((x) => ({ v: x, l: x }))))}
-    ${fld(isAr() ? 'المحتوى النصي' : 'Text content', '<textarea name="content" required></textarea>')}`,
+    ${fld(isAr() ? 'النوع' : 'Type', sel('type', ['faq', 'policy', 'product', 'hours', 'document', 'custom'].map((x) => ({ v: x, l: x }))))}
+    ${fld(isAr() ? 'ملف (txt/md/json/csv — حتى 512KB)' : 'File (txt/md/json/csv — up to 512KB)', '<input type="file" name="kbfile" accept=".txt,.md,.json,.csv,.log">')}
+    ${fld(isAr() ? 'أو محتوى نصي' : 'Or text content', '<textarea name="content"></textarea>')}`,
     async (fd) => {
-      await api('/api/workforce/knowledge', { method: 'POST', body: { agent_id: agentId, name: fd.get('name'), type: fd.get('type'), content: String(fd.get('content')) } });
+      const file = fd.get('kbfile');
+      if (file && file.size > 0) {
+        if (file.size > 512 * 1024) throw new Error(isAr() ? 'الملف يتجاوز 512KB' : 'File exceeds 512KB');
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        let bin = '';
+        for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+        await api('/api/workforce/knowledge/upload', { method: 'POST', body: {
+          agent_id: agentId, name: fd.get('name') || file.name, filename: file.name, mime: file.type, content_base64: btoa(bin),
+        }});
+      } else {
+        const text = String(fd.get('content') || '').trim();
+        if (!text) throw new Error(isAr() ? 'أضف نصاً أو اختر ملفاً' : 'Add text or choose a file');
+        await api('/api/workforce/knowledge', { method: 'POST', body: { agent_id: agentId, name: fd.get('name'), type: fd.get('type'), content: text } });
+      }
       toast(t('saved'), 'ok');
     });
 }
 
 /* =============== Workforce =============== */
 async function viewWorkforce(v) {
-  const [agents, execs, approvals, threads] = await Promise.all([
+  const [agents, execs, approvals, threads, stats] = await Promise.all([
     loadAgents(), api('/api/workforce/executions?limit=30'), api('/api/workforce/approvals'), api('/api/workforce/threads'),
+    api('/api/workforce/stats').catch(() => ({ items: [] })),
   ]);
   const agentRows = agents.map((a) => `<tr><td><strong>${esc(a.name)}</strong><div class="hint">${esc(a.template_name || a.template_slug || '')}</div></td><td>${badge(a.status)}</td><td>${esc(a.used_budget || 0)} / ${esc(a.monthly_budget || 0)}</td>
     <td><div class="row-actions">
-      ${a.status !== 'activated' ? `<button class="btn sm primary" data-act="${a.id}">${esc(t('activate'))}</button>` : ''}
-      ${a.status === 'activated' ? `<button class="btn sm danger" data-sus="${a.id}">${esc(t('suspend'))}</button>` : ''}
+      ${a.status !== 'activated' && a.status !== 'paused' ? `<button class="btn sm primary" data-act="${a.id}">${esc(t('activate'))}</button>` : ''}
+      ${a.status === 'activated' ? `<button class="btn sm" data-pause="${a.id}">${esc(isAr() ? 'إيقاف مؤقت' : 'Pause')}</button>` : ''}
+      ${a.status === 'paused' ? `<button class="btn sm primary" data-resume="${a.id}">${esc(isAr() ? 'استئناف' : 'Resume')}</button>` : ''}
+      ${a.status === 'activated' || a.status === 'paused' ? `<button class="btn sm danger" data-sus="${a.id}">${esc(t('suspend'))}</button>` : ''}
       <button class="btn sm ghost" data-view="${a.id}">${esc(t('view'))}</button>
     </div></td></tr>`).join('');
   const execRows = (execs.items || []).map((e) => `<tr><td>${esc(fmtDate(e.created_at))}</td><td>${esc(e.intent || '—')}</td><td>${esc(e.status)}</td><td>${esc((JSON.parse(e.tools_used || '[]'))).map((x) => x.tool).join(', ') || '—'}</td><td>${esc(e.cost || 0)}</td></tr>`).join('');
@@ -640,6 +699,8 @@ async function viewWorkforce(v) {
     <div class="table-wrap"><table><thead><tr><th>${esc(isAr() ? 'الموظف' : 'Employee')}</th><th>${esc(t('status'))}</th><th>${esc(isAr() ? 'الميزانية (مستخدم/الحد)' : 'Budget (used/limit)')}</th><th>${esc(t('actions'))}</th></tr></thead><tbody>${agentRows || emptyRow(4)}</tbody></table></div>
     <h3 class="section-title">✔ ${esc(isAr() ? 'طلبات الموافقة المعلّقة' : 'Pending approvals')}</h3>
     <div class="table-wrap"><table><thead><tr><th>${esc(isAr() ? 'الوقت' : 'Time')}</th><th>${esc(isAr() ? 'النوع' : 'Type')}</th><th>${esc(isAr() ? 'التفاصيل' : 'Detail')}</th><th>${esc(t('actions'))}</th></tr></thead><tbody>${apprRows || emptyRow(4)}</tbody></table></div>
+    <h3 class="section-title">📊 ${esc(isAr() ? 'أداء الموظفين (من سجلات التنفيذ الحقيقية)' : 'Employee performance (from real execution records)')}</h3>
+    <div class="table-wrap"><table><thead><tr><th>${esc(isAr() ? 'الموظف' : 'Employee')}</th><th>${esc(isAr() ? 'تنفيذات' : 'Executions')}</th><th>${esc(isAr() ? 'نسبة النجاح' : 'Success rate')}</th><th>${esc(isAr() ? 'متوسط المدة' : 'Avg duration')}</th><th>${esc(isAr() ? 'التكلفة الكلية' : 'Total cost')}</th><th>${esc(isAr() ? 'آخر تنفيذ' : 'Last run')}</th></tr></thead><tbody>${(stats.items || []).map((x) => `<tr><td>${esc(x.agent_name)}</td><td>${esc(x.executions)}</td><td>${x.success_rate === null ? '—' : esc(x.success_rate) + '%'}</td><td>${esc(Math.round(Number(x.avg_duration_ms || 0)))}ms</td><td>${esc(x.total_cost || 0)}</td><td>${esc(fmtDate(x.last_execution_at))}</td></tr>`).join('') || emptyRow(6)}</tbody></table></div>
     <div class="grid cols-2" style="margin-top:22px">
       <div><h3 class="section-title">🧾 ${esc(isAr() ? 'سجل التنفيذ' : 'Execution history')}</h3>
         <div class="table-wrap"><table><thead><tr><th>${esc(isAr() ? 'الوقت' : 'Time')}</th><th>${esc(isAr() ? 'النية' : 'Intent')}</th><th>${esc(t('status'))}</th><th>${esc(isAr() ? 'الأدوات' : 'Tools')}</th><th>${esc(isAr() ? 'التكلفة' : 'Cost')}</th></tr></thead><tbody>${execRows || emptyRow(5)}</tbody></table></div></div>
@@ -648,6 +709,8 @@ async function viewWorkforce(v) {
     </div>`;
   $$('[data-act]', v).forEach((b) => b.onclick = async () => { await api(`/api/workforce/agents/${b.dataset.act}/activate`, { method: 'POST', body: {} }); toast(t('saved'), 'ok'); render(); });
   $$('[data-sus]', v).forEach((b) => b.onclick = async () => { await api(`/api/workforce/agents/${b.dataset.sus}/suspend`, { method: 'POST', body: {} }); toast(t('saved'), 'ok'); render(); });
+  $$('[data-pause]', v).forEach((b) => b.onclick = async () => { await api(`/api/workforce/agents/${b.dataset.pause}/pause`, { method: 'POST', body: {} }); toast(t('saved'), 'ok'); render(); });
+  $$('[data-resume]', v).forEach((b) => b.onclick = async () => { await api(`/api/workforce/agents/${b.dataset.resume}/resume`, { method: 'POST', body: {} }); toast(t('saved'), 'ok'); render(); });
   $$('[data-view]', v).forEach((b) => b.onclick = async () => {
     const a = agents.find((x) => x.id === b.dataset.view);
     if (!a) return;
@@ -700,7 +763,7 @@ async function viewAutomation(v) {
   const [wfs, runs, agents] = await Promise.all([api('/api/automation/workflows'), api('/api/automation/runs?limit=20'), loadAgents()]);
   const rows = (wfs.items || []).map((w) => `<tr><td><strong>${esc(w.name)}</strong><div class="hint">${esc(w.description || '')}</div></td><td class="mono">${esc(JSON.stringify(w.trigger))}</td><td>${badge(w.status)}</td>
     <td><div class="row-actions"><button class="btn sm ghost" data-wfview="${w.id}">${esc(t('view'))}</button><button class="btn sm primary" data-wfrun="${w.id}">▶ ${esc(t('run'))}</button><button class="btn sm danger" data-wfdel="${w.id}">${esc(t('delete'))}</button></div></td></tr>`).join('');
-  const runRows = (runs.items || []).map((r) => `<tr><td>${esc(fmtDate(r.started_at))}</td><td class="mono">${esc(String(r.workflow_id).slice(0, 14))}…</td><td>${badge(r.status)}</td></tr>`).join('');
+  const runRows = (runs.items || []).map((r) => `<tr><td>${esc(fmtDate(r.started_at))}</td><td class="mono">${esc(String(r.workflow_id).slice(0, 14))}…</td><td>${badge(r.status)}</td><td>${r.status === 'running' ? `<button class="btn sm danger" data-runcancel="${r.id}">${esc(isAr() ? 'إلغاء' : 'Cancel')}</button>` : ''}</td></tr>`).join('');
   v.innerHTML = `
     <div class="grid cols-2">
       <div class="card"><h3>${esc(isAr() ? 'منشئ سير العمل' : 'Workflow builder')}</h3>
@@ -708,7 +771,7 @@ async function viewAutomation(v) {
         <label><span>${esc(isAr() ? 'الوصف' : 'Description')}</span><input id="wfDesc"></label>
         <label><span>${esc(isAr() ? 'المحفّز' : 'Trigger')}</span><select id="wfTriggerType">
           <option value="event">${esc(isAr() ? 'حدث CRM (lead.created / ticket.created…)' : 'CRM event (lead.created / ticket.created…)')}</option>
-          <option value="manual">${esc(isAr() ? 'يدوي (زر التشغيل)' : 'Manual (Run button)'}</option>
+          <option value="manual">${esc(isAr() ? 'يدوي (زر التشغيل)' : 'Manual (Run button)')}</option>
           <option value="schedule">${esc(isAr() ? 'مجدول' : 'Scheduled')}</option></select></label>
         <label><span>${esc(isAr() ? 'اسم الحدث / الدقائق للجدولة' : 'Event name / minutes for schedule')}</span><input id="wfEvent" value="lead.created"></label>
         <label><span>${esc(isAr() ? 'الخطوات (JSON)' : 'Steps (JSON)')}</span><textarea id="wfSteps" rows="7">[]</textarea></label>
@@ -724,7 +787,7 @@ async function viewAutomation(v) {
         <h3 class="section-title" style="margin-top:0">${esc(isAr() ? 'سير العمل' : 'Workflows')}</h3>
         <div class="table-wrap"><table><thead><tr><th>${esc(isAr() ? 'الاسم' : 'Name')}</th><th>${esc(isAr() ? 'المحفّز' : 'Trigger')}</th><th>${esc(t('status'))}</th><th>${esc(t('actions'))}</th></tr></thead><tbody>${rows || emptyRow(4)}</tbody></table></div>
         <h3 class="section-title">${esc(isAr() ? 'أحدث التشغيلات' : 'Recent runs')}</h3>
-        <div class="table-wrap"><table><thead><tr><th>${esc(isAr() ? 'الوقت' : 'Time')}</th><th>Workflow</th><th>${esc(t('status'))}</th></tr></thead><tbody>${runRows || emptyRow(3)}</tbody></table></div>
+        <div class="table-wrap"><table><thead><tr><th>${esc(isAr() ? 'الوقت' : 'Time')}</th><th>Workflow</th><th>${esc(t('status'))}</th><th></th></tr></thead><tbody>${runRows || emptyRow(4)}</tbody></table></div>
       </div>
     </div>`;
   $$('[data-preset]', v).forEach((b) => b.onclick = () => {
@@ -753,6 +816,10 @@ async function viewAutomation(v) {
       $('#mClose').onclick = closeModal;
       render();
     } catch (e) { toast(e.message, 'err'); }
+  });
+  $$('[data-runcancel]', v).forEach((b) => b.onclick = async () => {
+    try { await api(`/api/automation/runs/${b.dataset.runcancel}/cancel`, { method: 'POST', body: {} }); toast(isAr() ? 'جارٍ إلغاء التشغيل' : 'Cancellation requested', 'ok'); render(); }
+    catch (e) { toast(e.message, 'err'); }
   });
   $$('[data-wfview]', v).forEach((b) => b.onclick = async () => {
     const d = await api(`/api/automation/workflows/${b.dataset.wfview}`);
@@ -785,6 +852,8 @@ async function viewConnect(v) {
             <option value="telegram">Telegram</option><option value="email">Email</option><option value="facebook">Facebook Messenger</option><option value="instagram">Instagram</option><option value="calendar">Calendar</option><option value="ecommerce">E-commerce</option><option value="accounting">Accounting</option><option value="webhook">Generic Webhook / API</option></select></label>
           <label><span>${esc(isAr() ? 'الاسم' : 'Name')}</span><input id="inName" placeholder="Support WhatsApp"></label>
           <label><span>Phone Number ID (WhatsApp)</span><input id="inPhone"></label>
+          <label><span>Telegram Bot Token</span><input id="inBotToken" type="password" autocomplete="off" placeholder="123456:ABC-DEF..."></label>
+          <label><span>${esc(isAr() ? 'سر Webhook (Telegram)' : 'Webhook secret (Telegram)')}</span><input id="inWhSecret" type="password" autocomplete="off"></label>
           <label><span>${esc(isAr() ? 'الموظف المُسند' : 'Assigned employee')}</span><select id="inAgent">${agentOptions(agents)}</select></label>
           <button class="btn primary" id="inCreate" type="button">＋ ${esc(isAr() ? 'إضافة التكامل' : 'Add integration')}</button>
         </div>
@@ -798,8 +867,11 @@ async function viewConnect(v) {
     const config = {};
     if ($('#inPhone').value.trim()) config.phone_number_id = $('#inPhone').value.trim();
     if ($('#inAgent').value) config.agent_id = $('#inAgent').value;
+    if ($('#inWhSecret').value.trim()) config.webhook_secret = $('#inWhSecret').value.trim();
+    const credentials = {};
+    if ($('#inBotToken').value.trim()) credentials.bot_token = $('#inBotToken').value.trim();
     try {
-      await api('/api/connect/integrations', { method: 'POST', body: { type, name, config } });
+      await api('/api/connect/integrations', { method: 'POST', body: { type, name, config, credentials } });
       toast(t('saved'), 'ok'); render();
     } catch (e) { toast(e.message, 'err'); }
   };
@@ -809,9 +881,13 @@ async function viewConnect(v) {
     formModal((isAr() ? 'تحرير: ' : 'Edit: ') + item.name, `
       ${fld(isAr() ? 'الاسم' : 'Name', inp('name', item.name))}
       ${fld('Phone Number ID', inp('phone_number_id', (item.config || {}).phone_number_id || ''))}
-      ${fld(isAr() ? 'الموظف المُسند' : 'Assigned employee ID', inp('agent_id', (item.config || {}).agent_id || ''))}`,
+      ${fld(isAr() ? 'الموظف المُسند' : 'Assigned employee ID', inp('agent_id', (item.config || {}).agent_id || ''))}
+      ${fld(isAr() ? 'توكن بوت تيليغرام (اتركه فارغاً للإبقاء على الحالي)' : 'Telegram bot token (blank = keep current)', inp('bot_token', '', 'password'))}`,
       async (fd) => {
-        await api(`/api/connect/integrations/${item.id}`, { method: 'PATCH', body: { name: fd.get('name'), config: { phone_number_id: fd.get('phone_number_id'), agent_id: fd.get('agent_id') } } });
+        const body = { name: fd.get('name'), config: { phone_number_id: fd.get('phone_number_id'), agent_id: fd.get('agent_id') } };
+        const bt = String(fd.get('bot_token') || '').trim();
+        if (bt) body.credentials = { bot_token: bt };
+        await api(`/api/connect/integrations/${item.id}`, { method: 'PATCH', body });
         toast(t('saved'), 'ok'); render();
       });
   });
@@ -864,6 +940,8 @@ async function viewBilling(v) {
   v.innerHTML = `
     <div class="card" style="margin-bottom:16px"><h3>${esc(isAr() ? 'اشتراكك الحالي' : 'Current subscription')}</h3>
       <p>${sub.subscription ? `${esc(isAr() ? 'الحالة' : 'Status')}: ${badge(sub.subscription.status)} · ${esc(isAr() ? 'الخطة' : 'Plan')}: <strong>${esc(sub.plan ? sub.plan.name : '—')}</strong>` : esc(t('noData'))}</p>
+      ${sub.subscription && Number(sub.subscription.cancel_at_period_end || 0) === 1 ? `<p><span class="badge warn">${esc(isAr() ? 'سيلغى في نهاية الفترة الحالية' : 'Cancels at period end')}</span></p>` : ''}
+      ${sub.subscription && sub.subscription.status !== 'cancelled' ? `<button class="btn danger sm" id="cancelSubBtn" type="button">${esc(isAr() ? 'إلغاء الاشتراك' : 'Cancel subscription')}</button>` : ''}
       <p class="hint">${esc(isAr() ? 'مزود الدفع' : 'Payment provider')}: <strong>${esc(plans.provider || 'manual')}</strong> — ${esc(isAr() ? 'تُفعّل بوابات الدفع عبر إعدادات الخادم (BILLING_PROVIDER) مع نفس نموذج الفواتير والأحداث.' : 'activated via server config (BILLING_PROVIDER) using the same invoice/event model.')}</p></div>
     <div class="grid cols-3">${planCards}</div>
     <div class="grid cols-2" style="margin-top:20px">
@@ -881,6 +959,12 @@ async function viewBilling(v) {
       render();
     } catch (e) { toast(e.message, 'err'); }
   });
+  const cancelBtn = $('#cancelSubBtn');
+  if (cancelBtn) cancelBtn.onclick = async () => {
+    if (!confirm(isAr() ? 'إلغاء الاشتراك في نهاية الفترة الحالية؟' : 'Cancel subscription at the end of the current period?')) return;
+    try { await api('/api/billing/subscription/cancel', { method: 'POST', body: { at_period_end: true } }); toast(isAr() ? 'تمت جدولة الإلغاء' : 'Cancellation scheduled', 'ok'); render(); }
+    catch (e) { toast(e.message, 'err'); }
+  };
   $$('[data-pay]', v).forEach((b) => b.onclick = async () => {
     try { await api(`/api/billing/invoices/${b.dataset.pay}/pay`, { method: 'POST', body: {} }); toast(t('saved'), 'ok'); render(); }
     catch (e) { toast(e.message, 'err'); }
@@ -912,6 +996,14 @@ async function viewSettings(v) {
       ${(state.orgs || []).map((o) => `<tr><td>${esc(o.name)}</td><td><span class="badge">${esc(o.role)}</span></td><td>${o.id === org.id ? badge('active') : `<button class="btn sm" data-switch="${o.id}">${esc(isAr() ? 'تبديل' : 'Switch')}</button>`}</td></tr>`).join('')}
       </tbody></table></div>
       <div style="display:flex;gap:8px;margin-top:12px"><input id="newOrgName" placeholder="${esc(t('newOrg'))}"><button class="btn" id="newOrgBtn" type="button">＋ ${esc(t('newOrg'))}</button></div></div>
+    <div class="card"><h3>${esc(isAr() ? 'الأمان والجلسات' : 'Security & sessions')}</h3>
+      <label><span>${esc(isAr() ? 'كلمة المرور الحالية' : 'Current password')}</span><input id="cpCurrent" type="password" autocomplete="current-password"></label>
+      <label><span>${esc(isAr() ? 'كلمة المرور الجديدة (10+ أحرف وأرقام)' : 'New password (10+ chars incl. a digit)')}</span><input id="cpNew" type="password" autocomplete="new-password"></label>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn primary" id="cpBtn" type="button">${esc(isAr() ? 'تغيير كلمة المرور' : 'Change password')}</button>
+        <button class="btn danger" id="revokeBtn" type="button">${esc(isAr() ? 'إلغاء كل الجلسات' : 'Revoke all sessions')}</button>
+      </div>
+      <p class="hint" style="margin-top:8px">${esc(isAr() ? 'تغيير كلمة المرور أو إلغاء الجلسات يُبطل كل الجلسات السابقة فوراً.' : 'Changing your password or revoking sessions invalidates every earlier session immediately.')}</p></div>
   </div>`;
   $('#setOrgSave').onclick = async () => {
     try {
@@ -932,6 +1024,18 @@ async function viewSettings(v) {
     } catch (e) { toast(e.message, 'err'); }
   };
   $$('[data-switch]', v).forEach((b) => b.onclick = async () => { await switchOrg(b.dataset.switch); });
+  $('#cpBtn').onclick = async () => {
+    try {
+      await api('/api/auth/change-password', { method: 'POST', body: { current_password: $('#cpCurrent').value, new_password: $('#cpNew').value } });
+      toast(isAr() ? 'تم تغيير كلمة المرور وإبطال الجلسات القديمة' : 'Password changed; old sessions revoked', 'ok');
+      $('#cpCurrent').value = ''; $('#cpNew').value = '';
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  $('#revokeBtn').onclick = async () => {
+    if (!confirm(isAr() ? 'إلغاء كل الجلسات وتسجيل الخروج من كل الأجهزة؟' : 'Revoke all sessions and sign out everywhere?')) return;
+    try { await api('/api/auth/revoke-sessions', { method: 'POST', body: {} }); state.user = null; showAuth(); }
+    catch (e) { toast(e.message, 'err'); }
+  };
   $('#newOrgBtn').onclick = async () => {
     const name = $('#newOrgName').value.trim();
     if (!name) return;
@@ -960,7 +1064,7 @@ async function viewAdmin(v) {
     <div class="grid cols-2" style="margin-top:16px">
       <div><h3 class="section-title" style="margin-top:0">${esc(isAr() ? 'المؤسسات' : 'Organizations')}</h3>
         <div class="table-wrap"><table><thead><tr><th>${esc(isAr() ? 'الاسم' : 'Name')}</th><th>${esc(t('status'))}</th><th>${esc(isAr() ? 'أعضاء' : 'Members')}</th><th>${esc(isAr() ? 'وكلاء' : 'Agents')}</th><th></th></tr></thead><tbody>
-        ${(orgs.items || []).map((o) => `<tr><td>${esc(o.name)}<div class="hint mono">${esc(o.slug)}</div></td><td>${badge(o.status)}</td><td>${esc(o.members)}</td><td>${esc(o.agents)}</td><td><button class="btn sm ghost" data-orgtoggle="${o.id}:${o.status === 'active' ? 'suspended' : 'active'}">${o.status === 'active' ? esc(t('suspend')) : esc(t('activate'))}</button></td></tr>`).join('')}
+        ${(orgs.items || []).map((o) => `<tr><td>${esc(o.name)}<div class="hint mono">${esc(o.slug)}</div></td><td>${badge(o.status)}</td><td>${esc(o.members)}</td><td>${esc(o.agents)}</td><td><div class="row-actions"><button class="btn sm" data-orgmembers="${o.id}">${esc(isAr() ? 'الأعضاء' : 'Members')}</button><button class="btn sm ghost" data-orgtoggle="${o.id}:${o.status === 'active' ? 'suspended' : 'active'}">${o.status === 'active' ? esc(t('suspend')) : esc(t('activate'))}</button></div></td></tr>`).join('')}
         </tbody></table></div></div>
       <div><h3 class="section-title" style="margin-top:0">${esc(isAr() ? 'أحداث الأمان' : 'Security events')}</h3>
         <div class="table-wrap"><table><thead><tr><th>${esc(isAr() ? 'الوقت' : 'Time')}</th><th>${esc(isAr() ? 'النوع' : 'Type')}</th><th>${esc(isAr() ? 'الخطورة' : 'Severity')}</th></tr></thead><tbody>
@@ -979,6 +1083,30 @@ async function viewAdmin(v) {
     const [id, st] = b.dataset.orgtoggle.split(':');
     await api(`/api/admin/organizations/${id}`, { method: 'PATCH', body: { status: st } });
     toast(t('saved'), 'ok'); render();
+  });
+  $$('[data-orgmembers]', v).forEach((b) => b.onclick = async () => {
+    try {
+      const d = await api(`/api/admin/organizations/${b.dataset.orgmembers}/members`);
+      const roles = ['owner', 'admin', 'manager', 'agent', 'member'];
+      openModal(`<h3>${esc(isAr() ? 'أعضاء المؤسسة' : 'Organization members')}</h3>
+        ${(d.items || []).map((m) => `<div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap">
+          <strong style="min-width:140px">${esc(m.name || '')}</strong><span class="hint">${esc(m.email || '')}</span>
+          <select data-mrole="${esc(b.dataset.orgmembers)}:${esc(m.user_id)}">${roles.map((r) => `<option value="${r}" ${r === m.role ? 'selected' : ''}>${r}</option>`).join('')}</select>
+          <button class="btn sm danger" data-mremove="${esc(b.dataset.orgmembers)}:${esc(m.user_id)}">${esc(t('delete'))}</button></div>`).join('') || `<p>${esc(t('noData'))}</p>`}
+        <div class="modal-foot"><button class="btn" id="mClose">${esc(t('close'))}</button></div>`);
+      $('#mClose').onclick = closeModal;
+      $$('[data-mrole]').forEach((selEl) => selEl.onchange = async () => {
+        const [orgId, userId] = selEl.dataset.mrole.split(':');
+        try { await api(`/api/admin/organizations/${orgId}/members/${userId}`, { method: 'PATCH', body: { role: selEl.value } }); toast(t('saved'), 'ok'); }
+        catch (e) { toast(e.message, 'err'); }
+      });
+      $$('[data-mremove]').forEach((btn) => btn.onclick = async () => {
+        if (!confirm(t('confirmDelete'))) return;
+        const [orgId, userId] = btn.dataset.mremove.split(':');
+        try { await api(`/api/admin/organizations/${orgId}/members/${userId}`, { method: 'DELETE' }); toast(t('deleted'), 'ok'); closeModal(); render(); }
+        catch (e) { toast(e.message, 'err'); }
+      });
+    } catch (e) { toast(e.message, 'err'); }
   });
   $$('[data-tpl]', v).forEach((b) => b.onclick = async () => {
     const [id, st] = b.dataset.tpl.split(':');

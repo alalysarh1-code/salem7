@@ -7,7 +7,9 @@ import {
   listExecutions as listExecModel, listThreads, getThread, listMessages,
   listApprovals, resolveApproval, setMemory, getMemory, listMemory,
   createKnowledgeSource, listKnowledgeSources, getTemplateById,
+  searchKnowledgeSources, deleteKnowledgeSource, workforceStats,
 } from '../models/agents.js';
+import crypto from 'node:crypto';
 import { runAgentMessage, executeApprovedTool } from '../ai/engine.js';
 import { listTools } from '../ai/tools.js';
 import { recordAudit } from '../models/audit.js';
@@ -20,6 +22,16 @@ const write = [requireUser, requireOrg, requireCap('manage_agents')] as const;
 
 workforceRouter.get('/tools', requireUser, requireOrg, asyncHandler(async (_req, res) => {
   json(res, 200, { items: listTools() });
+}));
+
+/** Per-employee performance from real execution records (success rate, cost, latency). */
+workforceRouter.get('/stats', requireUser, requireOrg, asyncHandler(async (req, res) => {
+  const items = workforceStats(req.org!.id).map((r) => {
+    const executions = Number(r.executions || 0);
+    const successes = Number(r.successes || 0);
+    return { ...r, success_rate: executions > 0 ? Math.round((successes / executions) * 1000) / 10 : null };
+  });
+  json(res, 200, { items });
 }));
 
 workforceRouter.get('/agents', requireUser, requireOrg, asyncHandler(async (req, res) => {
@@ -96,6 +108,22 @@ workforceRouter.post('/agents/:id/activate', ...write, asyncHandler(async (req, 
   json(res, 200, { agent: presentAgent(updated as unknown as Record<string, unknown>) });
 }));
 
+workforceRouter.post('/agents/:id/pause', ...write, asyncHandler(async (req, res) => {
+  const agent = getInstalledAgent(req.org!.id, req.params.id);
+  if (!agent) throw notFound('Digital employee not found');
+  const updated = updateInstalledAgent(req.org!.id, req.params.id, { status: 'paused' } as never);
+  recordAudit({ orgId: req.org!.id, userId: req.user!.id, action: 'agent.paused', entity: 'installed_agent', entityId: req.params.id });
+  json(res, 200, { agent: presentAgent(updated as unknown as Record<string, unknown>) });
+}));
+
+workforceRouter.post('/agents/:id/resume', ...write, asyncHandler(async (req, res) => {
+  const agent = getInstalledAgent(req.org!.id, req.params.id);
+  if (!agent) throw notFound('Digital employee not found');
+  const updated = updateInstalledAgent(req.org!.id, req.params.id, { status: 'activated', activated_at: Date.now() } as never);
+  recordAudit({ orgId: req.org!.id, userId: req.user!.id, action: 'agent.resumed', entity: 'installed_agent', entityId: req.params.id });
+  json(res, 200, { agent: presentAgent(updated as unknown as Record<string, unknown>) });
+}));
+
 workforceRouter.post('/agents/:id/suspend', ...write, asyncHandler(async (req, res) => {
   const agent = getInstalledAgent(req.org!.id, req.params.id);
   if (!agent) throw notFound('Digital employee not found');
@@ -150,6 +178,10 @@ workforceRouter.post('/approvals/:id/resolve', requireUser, requireOrg, requireC
   const approvals = listApprovals(req.org!.id);
   const approval = approvals.find((a) => a.id === req.params.id) as Record<string, unknown> | undefined;
   if (!approval) throw notFound('Approval request not found');
+  if (approval.status === 'expired' || (approval.expires_at && Number(approval.expires_at) < Date.now())) {
+    if (approval.status === 'pending') resolveApproval(req.org!.id, req.params.id, 'expired', req.user!.id);
+    throw badRequest('This approval request has expired. Ask the employee to retry the action.');
+  }
   if (approval.status !== 'pending') throw badRequest('This approval has already been resolved');
   const newStatus = parsed.data.decision === 'approve' ? 'approved' : 'rejected';
   let toolResult: unknown = null;
@@ -183,10 +215,36 @@ workforceRouter.post('/agents/:id/memory', ...write, asyncHandler(async (req, re
 }));
 
 /* Knowledge sources */
+function presentKnowledge(row: Record<string, unknown>) {
+  const content = jsonGet<Record<string, unknown>>(row.content, {});
+  const text = typeof content.text === 'string' ? content.text : '';
+  return {
+    id: row.id, org_id: row.org_id, agent_id: row.agent_id, name: row.name, type: row.type,
+    filename: content.filename ?? null, mime: content.mime ?? null, size: content.size ?? null,
+    sha256: content.sha256 ?? null, chars: text.length,
+    excerpt: text.slice(0, 240),
+    created_at: row.created_at, updated_at: row.updated_at,
+  };
+}
+
 workforceRouter.get('/knowledge', requireUser, requireOrg, asyncHandler(async (req, res) => {
   const agentId = req.query.agent_id ? String(req.query.agent_id) : undefined;
-  json(res, 200, { items: listKnowledgeSources(req.org!.id, agentId) });
+  json(res, 200, { items: listKnowledgeSources(req.org!.id, agentId).map(presentKnowledge) });
 }));
+
+workforceRouter.get('/knowledge/search', requireUser, requireOrg, asyncHandler(async (req, res) => {
+  const q = String(req.query.q || '');
+  if (!q.trim()) throw badRequest('Query parameter q is required');
+  const agentId = req.query.agent_id ? String(req.query.agent_id) : undefined;
+  json(res, 200, { query: q, hits: searchKnowledgeSources(req.org!.id, agentId, q, 10) });
+}));
+
+workforceRouter.delete('/knowledge/:id', ...write, asyncHandler(async (req, res) => {
+  if (!deleteKnowledgeSource(req.org!.id, req.params.id)) throw notFound('Knowledge source not found in this workspace');
+  recordAudit({ orgId: req.org!.id, userId: req.user!.id, action: 'knowledge.deleted', entity: 'knowledge_source', entityId: req.params.id });
+  json(res, 200, { ok: true });
+}));
+
 const kbSchema = z.object({
   agent_id: z.string().optional().nullable(),
   name: z.string().min(1).max(200),
@@ -197,9 +255,44 @@ workforceRouter.post('/knowledge', ...write, asyncHandler(async (req, res) => {
   const parsed = kbSchema.safeParse(req.body);
   if (!parsed.success) throw badRequest('name and type are required', parsed.error.issues);
   const content = typeof parsed.data.content === 'string' ? { text: parsed.data.content } : parsed.data.content ?? {};
+  if (typeof content.text === 'string' && content.text.length > 200000) throw badRequest('Knowledge content exceeds 200,000 characters. Split it into multiple sources or use the upload endpoint.');
   const created = createKnowledgeSource(req.org!.id, parsed.data.agent_id ?? null, parsed.data.name, parsed.data.type, content);
   recordAudit({ orgId: req.org!.id, userId: req.user!.id, action: 'knowledge.created', entity: 'knowledge_source', entityId: String((created as Record<string, unknown>).id) });
-  json(res, 201, { item: created });
+  json(res, 201, { item: presentKnowledge(created as Record<string, unknown>) });
+}));
+
+/* Safe document upload: base64 JSON payload (no multipart dependency),
+ * strict extension/mime allowlist, 512KB cap, binary rejection, SHA-256. */
+const uploadSchema = z.object({
+  agent_id: z.string().optional().nullable(),
+  name: z.string().min(1).max(200).optional(),
+  filename: z.string().min(1).max(200),
+  mime: z.string().max(120).optional(),
+  content_base64: z.string().min(1),
+});
+const UPLOAD_EXTENSIONS = new Set(['.txt', '.md', '.json', '.csv', '.log']);
+const UPLOAD_MIMES = new Set(['', 'text/plain', 'text/markdown', 'text/x-markdown', 'application/json', 'text/csv', 'text/x-log']);
+workforceRouter.post('/knowledge/upload', ...write, asyncHandler(async (req, res) => {
+  const parsed = uploadSchema.safeParse(req.body);
+  if (!parsed.success) throw badRequest('filename and content_base64 are required', parsed.error.issues);
+  const filename = parsed.data.filename;
+  const ext = filename.slice(filename.lastIndexOf('.')).toLowerCase();
+  if (!UPLOAD_EXTENSIONS.has(ext)) throw badRequest(`Unsupported file type '${ext}'. Allowed: .txt .md .json .csv .log`);
+  const mime = (parsed.data.mime || '').toLowerCase();
+  if (!UPLOAD_MIMES.has(mime) && !mime.startsWith('text/')) throw badRequest(`Unsupported MIME type '${mime}'.`);
+  const b64 = parsed.data.content_base64.replace(/\s/g, '');
+  if (!/^[A-Za-z0-9+/=]+$/.test(b64)) throw badRequest('content_base64 is not valid base64.');
+  const buffer = Buffer.from(b64, 'base64');
+  if (buffer.length > 512 * 1024) throw badRequest('File exceeds the 512KB upload limit.');
+  if (buffer.includes(0)) throw badRequest('Binary content is not accepted; upload a text document.');
+  const text = buffer.toString('utf8');
+  if (!text.trim()) throw badRequest('Document is empty after text extraction.');
+  const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
+  const created = createKnowledgeSource(req.org!.id, parsed.data.agent_id ?? null, parsed.data.name || filename, 'document', {
+    text: text.slice(0, 400000), filename, mime: mime || 'text/plain', size: buffer.length, sha256, encoding: 'base64-upload',
+  });
+  recordAudit({ orgId: req.org!.id, userId: req.user!.id, action: 'knowledge.uploaded', entity: 'knowledge_source', entityId: String((created as Record<string, unknown>).id), meta: { filename, size: buffer.length, sha256: sha256.slice(0, 16) } });
+  json(res, 201, { item: presentKnowledge(created as Record<string, unknown>) });
 }));
 
 /* Publishing helper is in models; re-export guard for unused imports */

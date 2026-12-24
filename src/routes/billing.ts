@@ -5,7 +5,7 @@ import { badRequest, notFound } from '../core/errors.js';
 import {
   listPlans, getPlanBySlug, getPlanById, getSubscription, upsertSubscription,
   listAgentSubscriptions, listInvoices, createInvoice, markInvoicePaid,
-  usageSummary, recordBillingEvent,
+  usageSummary, recordBillingEvent, cancelSubscription,
 } from '../models/platform.js';
 import { recordAudit } from '../models/audit.js';
 import { jsonGet } from '../core/util.js';
@@ -40,6 +40,17 @@ billingRouter.post('/subscription', requireUser, requireOrg, requireCap('manage_
   recordBillingEvent(req.org!.id, 'subscription_changed', plan.price_monthly, plan.currency, { plan: plan.slug, provider: config.billing.provider });
   recordAudit({ orgId: req.org!.id, userId: req.user!.id, action: 'subscription.changed', entity: 'subscription', entityId: String(sub.id), meta: { plan: plan.slug } });
   json(res, 200, { subscription: sub, invoice, payment_provider: config.billing.provider });
+}));
+
+const cancelSchema = z.object({ at_period_end: z.boolean().optional() });
+billingRouter.post('/subscription/cancel', requireUser, requireOrg, requireCap('manage_billing'), asyncHandler(async (req, res) => {
+  const parsed = cancelSchema.safeParse(req.body ?? {});
+  const atPeriodEnd = parsed.success ? (parsed.data.at_period_end ?? true) : true;
+  const sub = cancelSubscription(req.org!.id, atPeriodEnd);
+  if (!sub) throw notFound('No active subscription to cancel');
+  recordBillingEvent(req.org!.id, atPeriodEnd ? 'subscription_cancel_scheduled' : 'subscription_cancelled', 0, config.billing.defaultCurrency, { atPeriodEnd });
+  recordAudit({ orgId: req.org!.id, userId: req.user!.id, action: 'subscription.cancelled', entity: 'subscription', entityId: String(sub.id), meta: { atPeriodEnd } });
+  json(res, 200, { subscription: sub, message: atPeriodEnd ? 'Subscription will cancel at the end of the current period.' : 'Subscription cancelled immediately.' });
 }));
 
 billingRouter.get('/invoices', requireUser, requireOrg, asyncHandler(async (req, res) => {

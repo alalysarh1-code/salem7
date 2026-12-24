@@ -1,6 +1,8 @@
-import { describe, it, expect } from 'vitest';
-import { analyzeMessage, planForIntent } from '../src/ai/provider.js';
-import { verifyWebhook, parseWhatsAppPayload } from '../src/connect/channels.js';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import nodemailer from 'nodemailer';
+import { analyzeMessage, planForIntent, composeReply, polishWithMeta } from '../src/ai/provider.js';
+import { verifyWebhook, parseWhatsAppPayload, parseTelegramUpdate, getAdapter, sendEmailMessage } from '../src/connect/channels.js';
+import { config } from '../src/core/config.js';
 
 describe('intent analysis (bilingual)', () => {
   it('detects English support issues', () => {
@@ -39,5 +41,126 @@ describe('whatsapp helpers', () => {
     expect(msgs.length).toBe(1);
     expect(msgs[0].text).toBe('hi');
     expect(msgs[0].phoneNumberId).toBe('PN1');
+  });
+});
+
+
+const originalFetch = globalThis.fetch;
+afterEach(() => {
+  globalThis.fetch = originalFetch;
+  config.telegram.botToken = '';
+  config.smtp.host = '';
+  config.ai.openaiApiKey = '';
+  config.ai.openaiBaseUrl = 'https://api.openai.com/v1';
+  config.ai.provider = 'rules';
+});
+
+describe('telegram helpers & adapter', () => {
+  it('parses Telegram updates and ignores non-message payloads', () => {
+    const msgs = parseTelegramUpdate({
+      update_id: 99,
+      message: { message_id: 5, text: 'مرحبا', chat: { id: 4242 }, from: { id: 777 } },
+    });
+    expect(msgs).toEqual([{ chatId: '4242', fromId: '777', text: 'مرحبا', updateId: 99 }]);
+    expect(parseTelegramUpdate({ callback_query: { id: 'x' } })).toEqual([]);
+    expect(parseTelegramUpdate(null)).toEqual([]);
+  });
+
+  it('reports pending_credentials honestly when no bot token is configured', async () => {
+    const integration = { credentials: '{}' } as never;
+    const r = await getAdapter('telegram').send(integration, '4242', 'hello');
+    expect(r.delivered).toBe(false);
+    expect(r.status).toBe('pending_credentials');
+  });
+
+  it('posts to the Telegram Bot API with the tenant bot token when configured', async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    globalThis.fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url: String(url), init });
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 42 } }), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      });
+    }) as never;
+    const integration = { credentials: JSON.stringify({ bot_token: '123:TESTTOKEN' }) } as never;
+    const r = await getAdapter('telegram').send(integration, '4242', 'أهلاً');
+    expect(r).toMatchObject({ delivered: true, status: 'sent', providerMessageId: '42' });
+    expect(calls[0].url).toBe('https://api.telegram.org/bot123:TESTTOKEN/sendMessage');
+    const body = JSON.parse(String(calls[0].init?.body || '{}'));
+    expect(body.chat_id).toBe('4242');
+    expect(body.text).toBe('أهلاً');
+  });
+});
+
+describe('email (SMTP) honesty', () => {
+  it('never claims delivery when SMTP is not configured', async () => {
+    const r = await sendEmailMessage({ to: 'customer@example.com', subject: 'Hi', text: 'Body' });
+    expect(r.delivered).toBe(false);
+    expect(r.status).toBe('pending_credentials');
+    expect(r.detail).toContain('NOT sent');
+  });
+
+  it('delivers through a real nodemailer transport when one is configured', async () => {
+    const transport = nodemailer.createTransport({ streamTransport: true, buffer: true, newline: 'unix' });
+    const r = await sendEmailMessage({ to: 'customer@example.com', subject: 'Hi', text: 'Body text' }, transport);
+    expect(r.delivered).toBe(true);
+    expect(r.status).toBe('sent');
+    expect(r.providerMessageId).toBeTruthy();
+  });
+
+  it('composeReply says the email was NOT sent when the tool failed', () => {
+    const a = analyzeMessage('Please send me an email at customer@example.com with the details');
+    const reply = composeReply(a, [{ tool: 'send_email', ok: false, error: 'SMTP is not configured' }], {
+      agentName: 'Accountant', systemInstruction: null, locale: 'en',
+    });
+    expect(reply).toContain('NOT been sent');
+    expect(reply).not.toContain('sent successfully');
+  });
+});
+
+describe('LLM polish (mocked OpenAI-compatible endpoint)', () => {
+  it('returns rules metadata when provider is rules', async () => {
+    const r = await polishWithMeta({ userText: 'hi', draft: 'draft answer', locale: 'en', provider: 'rules' });
+    expect(r).toEqual({ text: 'draft answer', providerUsed: 'rules', modelUsed: 'rules-engine' });
+  });
+
+  it('uses the configured model, includes filtered history, and reports provider/model', async () => {
+    config.ai.openaiApiKey = 'test-key';
+    config.ai.openaiBaseUrl = 'https://llm.example.test/v1';
+    let sentBody: any = null;
+    globalThis.fetch = vi.fn(async (_url: string, init?: RequestInit) => {
+      sentBody = JSON.parse(String(init?.body || '{}'));
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'Polished reply' } }] }), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      });
+    }) as never;
+    const r = await polishWithMeta({
+      userText: 'hello', draft: 'draft', locale: 'en', provider: 'openai', model: 'model-x',
+      history: [
+        { role: 'system', content: 'should be filtered out' },
+        { role: 'user', content: 'earlier question' },
+        { role: 'assistant', content: 'earlier answer' },
+      ],
+    });
+    expect(r).toEqual({ text: 'Polished reply', providerUsed: 'openai', modelUsed: 'model-x' });
+    expect(sentBody.model).toBe('model-x');
+    expect(sentBody.messages.map((m: any) => m.role)).toEqual(['system', 'user', 'assistant', 'user']);
+  });
+
+  it('blocks private/loopback LLM base URLs via the SSRF guard without calling fetch', async () => {
+    config.ai.openaiApiKey = 'test-key';
+    config.ai.openaiBaseUrl = 'http://127.0.0.1:11434/v1';
+    const fetchSpy = vi.fn();
+    globalThis.fetch = fetchSpy as never;
+    const r = await polishWithMeta({ userText: 'hi', draft: 'safe draft', locale: 'en', provider: 'openai' });
+    expect(r.text).toBe('safe draft');
+    expect(r.providerUsed).toBe('rules');
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('report intent plans both the summary report and a generated document', () => {
+    const a = analyzeMessage('Please generate a business report');
+    const plan = planForIntent(a.intent, a, 'Please generate a business report');
+    expect(plan.map((p) => p.tool)).toContain('generate_report');
+    expect(plan.map((p) => p.tool)).toContain('generate_document');
   });
 });

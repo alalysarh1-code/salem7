@@ -7,6 +7,7 @@ import type { Server } from 'node:http';
 /* Isolated temp DB must be configured BEFORE importing app modules. */
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'enjaz-test-'));
 process.env.DATABASE_PATH = path.join(tmpDir, 'test.db');
+process.env.DOCUMENTS_PATH = path.join(tmpDir, 'documents');
 process.env.SESSION_SECRET = 'test-secret';
 process.env.AI_PROVIDER = 'rules';
 
@@ -311,5 +312,241 @@ describe('RBAC', () => {
     // member CANNOT write CRM (edit_crm requires agent+)
     const write = await member.post('/api/crm/contacts', { first_name: 'Nope' });
     expect(write.status).toBe(403);
+  });
+});
+
+
+describe('production feature wiring', () => {
+  it('sorts CRM lists by validated columns and derives notifications from live records', async () => {
+    const t0 = Date.now();
+    await orgA.post('/api/crm/tasks', { title: 'SortTaskAlpha', status: 'open', due_date: t0 + 2 * 86400000 });
+    await orgA.post('/api/crm/tasks', { title: 'SortTaskBeta', status: 'open', due_date: t0 + 86400000 });
+    const asc = await orgA.get('/api/crm/tasks?search=SortTask&sort=due_date&dir=ASC');
+    expect(asc.status).toBe(200);
+    expect(asc.data.items.map((x: any) => x.title)).toEqual(['SortTaskBeta', 'SortTaskAlpha']);
+    const desc = await orgA.get('/api/crm/tasks?search=SortTask&sort=due_date&dir=DESC');
+    expect(desc.data.items.map((x: any) => x.title)).toEqual(['SortTaskAlpha', 'SortTaskBeta']);
+    const inj = await orgA.get(`/api/crm/tasks?sort=${encodeURIComponent('due_date; DROP TABLE tasks;--')}`);
+    expect(inj.status).toBe(200);
+
+    await orgA.post('/api/crm/tasks', { title: 'NotificationOverdue', status: 'open', due_date: t0 - 1000 });
+    await orgA.post('/api/crm/tickets', { subject: 'NotificationHigh', priority: 'high', status: 'open' });
+    const n = await orgA.get('/api/crm/notifications');
+    expect(n.status).toBe(200);
+    expect(n.data.counts.overdueTasks).toBeGreaterThanOrEqual(1);
+    expect(n.data.counts.highTickets).toBeGreaterThanOrEqual(1);
+    expect(n.data.items.some((x: any) => x.title === 'NotificationOverdue')).toBe(true);
+  });
+
+  it('searches knowledge per tenant, accepts safe uploads, and deletes sources', async () => {
+    const created = await orgA.post('/api/workforce/knowledge', {
+      agent_id: agentA, name: 'Refund policy (test)', type: 'policy',
+      content: 'Customers may request a refund within 30 days. zebra-refund-42 reference for the returns desk.',
+    });
+    expect(created.status).toBe(201);
+    expect(created.data.item.excerpt).toContain('refund');
+
+    const hit = await orgA.get('/api/workforce/knowledge/search?q=zebra-refund-42');
+    expect(hit.status).toBe(200);
+    expect(hit.data.hits.some((h: any) => h.name === 'Refund policy (test)')).toBe(true);
+
+    const otherTenant = await orgB.get('/api/workforce/knowledge/search?q=zebra-refund-42');
+    expect(otherTenant.data.hits).toEqual([]);
+
+    const upload = await orgA.post('/api/workforce/knowledge/upload', {
+      agent_id: agentA, name: 'Shipping guide', filename: 'shipping-guide.txt', mime: 'text/plain',
+      content_base64: Buffer.from('Uploaded guide: zorpshipping couriers deliver in two days.').toString('base64'),
+    });
+    expect(upload.status).toBe(201);
+    expect(upload.data.item.sha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(upload.data.item.filename).toBe('shipping-guide.txt');
+
+    const badType = await orgA.post('/api/workforce/knowledge/upload', {
+      filename: 'payload.exe', mime: 'application/octet-stream',
+      content_base64: Buffer.from('MZ').toString('base64'),
+    });
+    expect(badType.status).toBe(400);
+
+    const del = await orgA.del(`/api/workforce/knowledge/${created.data.item.id}`);
+    expect(del.status).toBe(200);
+    const after = await orgA.get('/api/workforce/knowledge/search?q=zebra-refund-42');
+    expect(after.data.hits.some((h: any) => h.name === 'Refund policy (test)')).toBe(false);
+  });
+
+  it('reports workforce stats and pauses/resumes employees', async () => {
+    const stats = await orgA.get('/api/workforce/stats');
+    expect(stats.status).toBe(200);
+    const mine = stats.data.items.find((x: any) => x.agent_id === agentA);
+    expect(mine).toBeTruthy();
+    expect(Number(mine.executions)).toBeGreaterThanOrEqual(1);
+    expect(typeof mine.success_rate).toBe('number');
+
+    const paused = await orgA.post(`/api/workforce/agents/${agentA}/pause`, {});
+    expect(paused.data.agent.status).toBe('paused');
+    const resumed = await orgA.post(`/api/workforce/agents/${agentA}/resume`, {});
+    expect(resumed.data.agent.status).toBe('activated');
+  });
+
+  it('generates a real document file from live CRM data with a SHA-256 fingerprint', async () => {
+    const inst = await orgA.post('/api/store/templates/data-analyst/install', { name: 'Analyst A' });
+    expect(inst.status).toBe(201);
+    const analystId = inst.data.agent.id;
+    await orgA.post(`/api/workforce/agents/${analystId}/activate`, {});
+    const r = await orgA.post(`/api/workforce/agents/${analystId}/test`, {
+      message: 'Please generate a business report', customer_identifier: 'analyst-test',
+    });
+    expect(r.status).toBe(200);
+    const doc = r.data.toolsUsed.find((x: any) => x.tool === 'generate_document');
+    expect(doc?.ok).toBe(true);
+    expect(doc.data.sha256).toMatch(/^[a-f0-9]{64}$/);
+    const me = await orgA.get('/api/auth/me');
+    const filePath = path.join(process.env.DOCUMENTS_PATH!, me.data.org.id, doc.data.filename);
+    expect(fs.existsSync(filePath)).toBe(true);
+    expect(fs.readFileSync(filePath, 'utf8')).toContain('Live business summary');
+  });
+
+  it('expires stale approvals and refuses to execute them', async () => {
+    const created = await orgA.post('/api/workforce/agents', {
+      name: 'Email Expiry Tester', permissions: ['email:send'], tool_overrides: ['send_email'], monthly_budget: 0,
+    });
+    expect(created.status).toBe(201);
+    const testerId = created.data.agent.id;
+    await orgA.post(`/api/workforce/agents/${testerId}/activate`, {});
+    const r = await orgA.post(`/api/workforce/agents/${testerId}/test`, {
+      message: 'Please send me an email at expiry@example.com with details', customer_identifier: 'expiry@example.com',
+    });
+    expect(r.data.toolsUsed.some((x: any) => x.tool === 'send_email' && x.pendingApproval)).toBe(true);
+    const approvals = await orgA.get('/api/workforce/approvals?status=pending');
+    const pending = approvals.data.items.find((a: any) => a.agent_id === testerId);
+    expect(pending).toBeTruthy();
+
+    const { getDb } = await import('../src/core/db.js');
+    getDb().prepare('UPDATE agent_approvals SET expires_at = ? WHERE id = ?').run(Date.now() - 1000, pending.id);
+    const resolved = await orgA.post(`/api/workforce/approvals/${pending.id}/resolve`, { decision: 'approve' });
+    expect(resolved.status).toBe(400);
+    expect(JSON.stringify(resolved.data)).toContain('expired');
+    const all = await orgA.get('/api/workforce/approvals');
+    expect(all.data.items.find((a: any) => a.id === pending.id)?.status).toBe('expired');
+  });
+
+  it('cancels a running automation run cooperatively between steps', async () => {
+    const wf = await orgA.post('/api/automation/workflows', {
+      name: 'Cancellable run test', trigger: { type: 'manual' },
+      steps: [
+        { type: 'delay', ms: 1500 },
+        { type: 'create_task', title: 'ShouldNotExistAfterCancel', message: 'must not be created' },
+      ],
+      status: 'draft',
+    });
+    expect(wf.status).toBe(201);
+    const runPromise = orgA.post(`/api/automation/workflows/${wf.data.workflow.id}/run`, {});
+    await new Promise((r) => setTimeout(r, 250));
+    const runs = await orgA.get('/api/automation/runs?limit=5');
+    const running = runs.data.items.find((x: any) => x.status === 'running');
+    expect(running).toBeTruthy();
+    const cancel = await orgA.post(`/api/automation/runs/${running.id}/cancel`, {});
+    expect(cancel.status).toBe(200);
+    const finished = await runPromise;
+    expect(finished.data.status).toBe('cancelled');
+    const tasks = await orgA.get('/api/crm/tasks?search=ShouldNotExistAfterCancel');
+    expect(tasks.data.total).toBe(0);
+  });
+
+  it('routes Telegram webhooks only with the configured secret', async () => {
+    const integ = await orgA.post('/api/connect/integrations', {
+      type: 'telegram', name: 'Support Telegram',
+      config: { agent_id: agentA, webhook_secret: 'test-webhook-secret' },
+      credentials: {},
+    });
+    expect(integ.status).toBe(201);
+    const url = `${base}/api/webhooks/telegram/${integ.data.integration.id}`;
+    const payload = {
+      update_id: 1,
+      message: { message_id: 10, text: 'Hello, I have a problem with my order', chat: { id: 555000111 }, from: { id: 555000111 } },
+    };
+    const wrong = await fetch(url, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Telegram-Bot-Api-Secret-Token': 'wrong' },
+      body: JSON.stringify(payload),
+    });
+    expect(wrong.status).toBe(401);
+
+    const ok = await fetch(url, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Telegram-Bot-Api-Secret-Token': 'test-webhook-secret' },
+      body: JSON.stringify(payload),
+    });
+    expect(ok.status).toBe(200);
+    const body = await ok.json();
+    expect(body.processed).toBe(1);
+    const threads = await orgA.get('/api/workforce/threads');
+    expect(threads.data.items.some((x: any) => x.channel === 'telegram')).toBe(true);
+  });
+
+  it('schedules subscription cancellation at period end', async () => {
+    const cancel = await orgA.post('/api/billing/subscription/cancel', { at_period_end: true });
+    expect(cancel.status).toBe(200);
+    expect(Number(cancel.data.subscription.cancel_at_period_end)).toBe(1);
+    expect(cancel.data.subscription.status).not.toBe('cancelled');
+    const current = await orgA.get('/api/billing/subscription');
+    expect(Number(current.data.subscription.cancel_at_period_end)).toBe(1);
+  });
+
+  it('enforces the plan monthly execution limit', async () => {
+    const me = await orgA.get('/api/auth/me');
+    const orgId = me.data.org.id;
+    const period = new Date().toISOString().slice(0, 7);
+    const { getDb } = await import('../src/core/db.js');
+    const db = getDb();
+    db.prepare('INSERT INTO usage_records (id, org_id, metric, quantity, cost, period, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run('use_limit_test', orgId, 'agent_executions', 10000, 0, period, Date.now());
+    try {
+      const r = await orgA.post(`/api/workforce/agents/${agentA}/test`, {
+        message: 'Hello there', customer_identifier: 'limit-test',
+      });
+      expect(r.status).toBe(400);
+      expect(r.data.status).toBe('plan_limit_exceeded');
+    } finally {
+      db.prepare('DELETE FROM usage_records WHERE id = ?').run('use_limit_test');
+    }
+  });
+
+  it('enforces the plan employee-count limit on install (org B starter plan)', async () => {
+    for (const slug of ['customer-support', 'sales-employee', 'accounting-assistant']) {
+      const r = await orgB.post(`/api/store/templates/${slug}/install`, { name: `B ${slug}` });
+      expect(r.status).toBe(201);
+    }
+    const fourth = await orgB.post('/api/store/templates/operations-employee/install', { name: 'B one too many' });
+    expect(fourth.status).toBe(403);
+    expect(JSON.stringify(fourth.data)).toContain('Plan limit');
+  });
+
+  it('lets platform admins manage organization memberships (and blocks tenant owners)', async () => {
+    const forbidden = await orgA.get('/api/admin/organizations');
+    expect(forbidden.status).toBe(403);
+
+    const admin = new Client();
+    const reg = await admin.post('/api/auth/register', {
+      name: 'Platform Admin Test', email: 'platform-admin-test@example.com', password: 'Password123!', orgName: 'Admin Test Org',
+    });
+    expect(reg.status).toBe(201);
+    const { getDb } = await import('../src/core/db.js');
+    getDb().prepare('UPDATE users SET is_platform_admin = 1 WHERE id = ?').run(reg.data.user.id);
+    const login = await admin.post('/api/auth/login', { email: 'platform-admin-test@example.com', password: 'Password123!' });
+    expect(login.status).toBe(200);
+
+    const me = await orgA.get('/api/auth/me');
+    const orgId = me.data.org.id;
+    const members = await admin.get(`/api/admin/organizations/${orgId}/members`);
+    expect(members.status).toBe(200);
+    const member = members.data.items.find((m: any) => m.email === 'member-a@example.com');
+    expect(member).toBeTruthy();
+
+    const patched = await admin.patch(`/api/admin/organizations/${orgId}/members/${member.user_id}`, { role: 'agent' });
+    expect(patched.status).toBe(200);
+    expect(patched.data.membership.role).toBe('agent');
+
+    const removed = await admin.del(`/api/admin/organizations/${orgId}/members/${member.user_id}`);
+    expect(removed.status).toBe(200);
+    const after = await admin.get(`/api/admin/organizations/${orgId}/members`);
+    expect(after.data.items.some((m: any) => m.user_id === member.user_id)).toBe(false);
   });
 });

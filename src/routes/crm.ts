@@ -3,6 +3,7 @@ import { asyncHandler, requireUser, requireOrg, requireCap, json } from '../core
 import { badRequest, notFound } from '../core/errors.js';
 import { repo, contactsRepo, companiesRepo, leadsRepo, opportunitiesRepo, tasksRepo, ticketsRepo, productsRepo, quotationsRepo, campaignsRepo, pipelinesRepo } from '../models/repo.js';
 import { recordAudit, listAudit } from '../models/audit.js';
+import { listApprovals } from '../models/agents.js';
 import { getDb } from '../core/db.js';
 import { jsonGet, jsonSet, uid, now } from '../core/util.js';
 import { emitEvent } from '../automation/engine.js';
@@ -33,13 +34,21 @@ function sanitize(body: Record<string, unknown>, allowed: string[]): Record<stri
   return out;
 }
 
+const SORT_ALLOWLIST = new Set([
+  'created_at', 'updated_at', 'name', 'first_name', 'title', 'subject',
+  'amount', 'score', 'price', 'total', 'probability', 'due_date', 'status', 'stage',
+]);
+
 function parseListQuery(req: AppRequest) {
   const q = req.query as Record<string, string>;
+  const sort = q.sort && SORT_ALLOWLIST.has(q.sort) ? q.sort : 'created_at';
   return {
     search: q.search || undefined,
     status: q.status || undefined,
     limit: Math.min(Math.max(parseInt(q.limit || '50', 10) || 50, 1), 200),
     offset: Math.max(parseInt(q.offset || '0', 10) || 0, 0),
+    orderBy: sort,
+    orderDir: (String(q.dir || 'DESC').toUpperCase() === 'ASC' ? 'ASC' : 'DESC') as 'ASC' | 'DESC',
   };
 }
 
@@ -251,6 +260,27 @@ crmRouter.get('/export', requireUser, requireOrg, asyncHandler(async (req, res) 
     return;
   }
   json(res, 200, { entity, count: rows.length, rows });
+}));
+
+/* ---------------- Notifications (derived from live records) ---------------- */
+crmRouter.get('/notifications', requireUser, requireOrg, asyncHandler(async (req, res) => {
+  const orgId = req.org!.id;
+  const ts = now();
+  const allTasks = tasksRepo.list(orgId, { limit: 100, orderBy: 'due_date', orderDir: 'ASC' });
+  const overdueTasks = allTasks.filter((t) => t.due_date && Number(t.due_date) < ts && t.status !== 'done');
+  const dueSoonTasks = allTasks.filter((t) => t.due_date && Number(t.due_date) >= ts && Number(t.due_date) <= ts + 48 * 60 * 60 * 1000 && t.status !== 'done');
+  const highTickets = ticketsRepo.list(orgId, { status: 'open', limit: 50 }).filter((t) => t.priority === 'high');
+  const pendingApprovals = listApprovals(orgId, 'pending');
+  const items = [
+    ...overdueTasks.map((t) => ({ kind: 'overdue_task', title: String(t.title || ''), id: t.id, due_date: t.due_date, priority: t.priority })),
+    ...dueSoonTasks.map((t) => ({ kind: 'due_soon_task', title: String(t.title || ''), id: t.id, due_date: t.due_date, priority: t.priority })),
+    ...highTickets.map((t) => ({ kind: 'high_priority_ticket', title: String(t.subject || t.number || ''), id: t.id, priority: t.priority })),
+    ...pendingApprovals.map((a) => ({ kind: 'pending_approval', title: String(a.type || 'Approval'), id: a.id, expires_at: (a as Record<string, unknown>).expires_at ?? null })),
+  ];
+  json(res, 200, {
+    counts: { overdueTasks: overdueTasks.length, dueSoonTasks: dueSoonTasks.length, highTickets: highTickets.length, pendingApprovals: pendingApprovals.length, total: items.length },
+    items,
+  });
 }));
 
 /* ---------------- Analytics ---------------- */

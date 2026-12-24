@@ -218,3 +218,30 @@ html[dir="rtl"] .modal-foot { justify-content: flex-start; }
   .view { padding: 16px; }
   .kv { grid-template-columns: 110px 1fr; }
 }
+
+/* phase 2 polish: focus visibility, reduced motion, 360px stacking,
+   touch targets, and safe horizontal scroll regions. */
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible,
+textarea:focus-visible, [tabindex]:focus-visible {
+  outline: 2px solid var(--accent, #2563eb);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}
+@media (max-width: 480px) {
+  .grid.cols-2, .grid.cols-3, .grid.cols-4 { grid-template-columns: 1fr; }
+  .stat-value { font-size: 22px; }
+  .view { padding: 12px; }
+  .auth-card { padding: 20px 16px; }
+}
+@media (pointer: coarse) {
+  .btn { min-height: 40px; }
+  .nav-item { min-height: 44px; }
+}
+.table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.new-row-indent { margin-inline-start: 4px; }

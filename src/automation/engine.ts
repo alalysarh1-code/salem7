@@ -1,6 +1,7 @@
 import { getDb } from '../core/db.js';
 import { uid, now, jsonGet, jsonSet } from '../core/util.js';
-import { listWorkflows, getWorkflow, type Workflow } from '../models/platform.js';
+import { listWorkflows, getWorkflow, lastWorkflowRunAt, type Workflow } from '../models/platform.js';
+import { config } from '../core/config.js';
 import { runAgentMessage } from '../ai/engine.js';
 import { getInstalledAgent } from '../models/agents.js';
 import { repo } from '../models/repo.js';
@@ -88,16 +89,43 @@ async function executeStep(orgId: string, step: WorkflowStep, triggerData: Recor
 }
 
 /** Run a workflow now, with per-step retry (1 retry) and a full execution log. */
+/* In-flight run registry for cooperative cancellation. Runs are short and
+ * step-based; cancellation is checked between steps (and before retries). */
+const activeRuns = new Map<string, { orgId: string; cancelled: boolean }>();
+
+export function cancelWorkflowRun(orgId: string, runId: string): { ok: boolean; reason?: string } {
+  const row = getDb().prepare('SELECT * FROM workflow_runs WHERE org_id = ? AND id = ?').get(orgId, runId) as { status: string } | undefined;
+  if (!row) return { ok: false, reason: 'not_found' };
+  if (row.status !== 'running') return { ok: false, reason: 'not_running' };
+  const active = activeRuns.get(runId);
+  if (active && active.orgId === orgId) active.cancelled = true;
+  return { ok: true };
+}
+
 export async function runWorkflow(orgId: string, workflow: Workflow, triggerData: Record<string, unknown> = {}): Promise<{ runId: string; status: string; log: unknown[] }> {
   const runId = uid('wfr');
   const steps = jsonGet<WorkflowStep[]>(workflow.steps, []);
   const log: Array<Record<string, unknown>> = [];
   let conditionResult: boolean | null = null;
   let status = 'success';
+  const startedAt = now();
+  const trigger = jsonGet<Record<string, unknown>>(workflow.trigger, {});
+  const timeoutMs = typeof trigger.timeoutMs === 'number' && trigger.timeoutMs > 0 ? Math.min(trigger.timeoutMs, 600000) : config.workflowTimeoutMs;
+  activeRuns.set(runId, { orgId, cancelled: false });
   getDb().prepare('INSERT INTO workflow_runs (id, org_id, workflow_id, status, trigger_data, log, started_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-    .run(runId, orgId, workflow.id, 'running', jsonSet(triggerData), '[]', now());
+    .run(runId, orgId, workflow.id, 'running', jsonSet(triggerData), '[]', startedAt);
 
   for (let i = 0; i < steps.length; i++) {
+    if (activeRuns.get(runId)?.cancelled) {
+      status = 'cancelled';
+      log.push({ step: i + 1, type: steps[i].type, status: 'cancelled', detail: 'Run cancelled by user', at: now() });
+      break;
+    }
+    if (now() - startedAt > timeoutMs) {
+      status = 'timeout';
+      log.push({ step: i + 1, type: steps[i].type, status: 'timeout', detail: `Run exceeded timeout of ${timeoutMs}ms`, at: now() });
+      break;
+    }
     const step = steps[i];
     if (step.ifCondition && conditionResult !== null) {
       const want = step.ifCondition === 'true';
@@ -120,12 +148,14 @@ export async function runWorkflow(orgId: string, workflow: Workflow, triggerData
         if (!r.ok) status = 'failed';
       } catch (e) {
         lastErr = e instanceof Error ? e.message : 'error';
+        status = 'failed';
         log.push({ step: i + 1, type: step.type, status: 'failed', detail: lastErr, attempt, at: now() });
       }
     }
     if (!ok && step.type === 'condition') conditionResult = false;
   }
 
+  activeRuns.delete(runId);
   getDb().prepare('UPDATE workflow_runs SET status = ?, log = ?, finished_at = ? WHERE id = ?')
     .run(status, jsonSet(log), now(), runId);
   logger.info('workflow run complete', { orgId, workflowId: workflow.id, runId, status });
@@ -139,9 +169,24 @@ export async function emitEvent(orgId: string, event: string, data: Record<strin
     for (const w of workflows) {
       const trigger = jsonGet<TriggerDef>(w.trigger, {});
       const matches = (trigger.type === 'event' && trigger.event === event) || (trigger.type === 'crm' && trigger.event === event);
-      if (matches) {
-        await runWorkflow(orgId, w, { event, data, customer: data.customer_identifier ?? data.contact_id ?? 'system' });
+      if (!matches) continue;
+      // Idempotency: the same event_id is never processed twice per workflow.
+      const eventId = typeof data.event_id === 'string' ? data.event_id : null;
+      if (eventId) {
+        let duplicate = false;
+        try {
+          const existing = getDb().prepare(
+            `SELECT id FROM workflow_runs WHERE workflow_id = ? AND status IN ('running', 'success')
+             AND json_extract(trigger_data, '$.event_id') = ? LIMIT 1`,
+          ).get(w.id, eventId);
+          duplicate = Boolean(existing);
+        } catch { duplicate = false; }
+        if (duplicate) {
+          logger.info('duplicate workflow event skipped', { orgId, workflowId: w.id, eventId });
+          continue;
+        }
       }
+      await runWorkflow(orgId, w, { event, event_id: eventId ?? undefined, data, customer: data.customer_identifier ?? data.contact_id ?? 'system' });
     }
   } catch (e) {
     logger.warn('workflow emit failed', { orgId, event, error: e instanceof Error ? e.message : String(e) });
@@ -149,7 +194,6 @@ export async function emitEvent(orgId: string, event: string, data: Record<strin
 }
 
 /* ---------------- Scheduler for time-based workflows ---------------- */
-const lastScheduleRun = new Map<string, number>();
 export async function schedulerTick(): Promise<void> {
   const rows = getDb().prepare("SELECT org_id FROM workflows WHERE status = 'active'").all() as Array<{ org_id: string }>;
   const orgs = [...new Set(rows.map((r) => r.org_id))];
@@ -159,9 +203,8 @@ export async function schedulerTick(): Promise<void> {
       const trigger = jsonGet<TriggerDef>(w.trigger, {});
       if (trigger.type !== 'schedule') continue;
       const everyMinutes = Math.max(trigger.everyMinutes ?? 60, 1);
-      const last = lastScheduleRun.get(w.id) ?? 0;
+      const last = lastWorkflowRunAt(w.id) ?? 0;
       if (t - last >= everyMinutes * 60 * 1000) {
-        lastScheduleRun.set(w.id, t);
         await runWorkflow(orgId, w, { event: 'schedule.tick', data: {} });
       }
     }

@@ -138,7 +138,7 @@ export function upsertSubscription(orgId: string, planId: string | null, status 
   const ts = now();
   const end = periodEnd ?? ts + 30 * 24 * 60 * 60 * 1000;
   if (existing) {
-    db.prepare('UPDATE subscriptions SET plan_id = ?, status = ?, current_period_start = ?, current_period_end = ?, updated_at = ? WHERE id = ?')
+    db.prepare('UPDATE subscriptions SET plan_id = ?, status = ?, cancel_at_period_end = 0, current_period_start = ?, current_period_end = ?, updated_at = ? WHERE id = ?')
       .run(planId, status, periodStart ?? ts, end, ts, existing.id);
     return getSubscription(orgId)!;
   }
@@ -197,4 +197,48 @@ export function setPlatformSetting(key: string, value: unknown): void {
     `INSERT INTO platform_settings (id, value, updated_at) VALUES (?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
   ).run(key, jsonSet(value), now());
+}
+
+/* ---------------- Subscription cancellation & plan limits ---------------- */
+export function cancelSubscription(orgId: string, atPeriodEnd = true): Record<string, unknown> | undefined {
+  const db = getDb();
+  const existing = getSubscription(orgId) as { id: string } | undefined;
+  if (!existing) return undefined;
+  if (atPeriodEnd) {
+    db.prepare('UPDATE subscriptions SET cancel_at_period_end = 1, updated_at = ? WHERE id = ?').run(now(), existing.id);
+  } else {
+    db.prepare("UPDATE subscriptions SET status = 'cancelled', cancel_at_period_end = 0, updated_at = ? WHERE id = ?").run(now(), existing.id);
+  }
+  return getSubscription(orgId);
+}
+
+export function getOrgPlanLimits(orgId: string): { plan: Plan | undefined; limits: Record<string, unknown> } {
+  const sub = getSubscription(orgId) as { plan_id?: string | null } | undefined;
+  const plan = sub?.plan_id ? getPlanById(String(sub.plan_id)) : undefined;
+  let limits: Record<string, unknown> = {};
+  if (plan) {
+    try { limits = JSON.parse(plan.limits || '{}') as Record<string, unknown>; } catch { limits = {}; }
+  }
+  return { plan, limits };
+}
+
+/** Total recorded quantity for a usage metric in a YYYY-MM period (plan-limit enforcement). */
+export function countUsage(orgId: string, metric: string, period?: string): number {
+  const per = period ?? new Date().toISOString().slice(0, 7);
+  const r = getDb().prepare('SELECT COALESCE(SUM(quantity), 0) AS q FROM usage_records WHERE org_id = ? AND metric = ? AND period = ?')
+    .get(orgId, metric, per) as { q: number };
+  return Number(r.q || 0);
+}
+
+/** Latest workflow run start (ms) — used by the scheduler to survive restarts. */
+export function lastWorkflowRunAt(workflowId: string): number | null {
+  const r = getDb().prepare('SELECT MAX(started_at) AS v FROM workflow_runs WHERE workflow_id = ?').get(workflowId) as { v: number | null };
+  return r.v === null || r.v === undefined ? null : Number(r.v);
+}
+
+/** Lookup by primary key across tenants — ONLY for webhook routing where the
+ * integration id in the URL is the routing key (Telegram). Never expose via
+ * tenant APIs; all tenant-facing reads go through getIntegration(orgId, id). */
+export function getIntegrationById(id: string): Integration | undefined {
+  return getDb().prepare('SELECT * FROM integrations WHERE id = ?').get(id) as unknown as Integration | undefined;
 }

@@ -21,7 +21,7 @@
  *
  * For PostgreSQL production: use `pg_dump -Fc "$DATABASE_URL" > backup.dump`
  * and restore with `pg_restore -d "$DATABASE_URL" backup.dump` (see
- * docs/DEPLOYMENT.md). This script covers the SQLite deployment topology.
+ * docs/PRODUCTION.md). This script covers the SQLite deployment topology.
  */
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';

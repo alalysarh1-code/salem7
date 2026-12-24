@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { asyncHandler, requireUser, requireOrg, requireCap, json } from '../core/api.js';
 import { badRequest, notFound } from '../core/errors.js';
 import { listWorkflows, getWorkflow, createWorkflow, updateWorkflow, deleteWorkflow, listWorkflowRuns } from '../models/platform.js';
-import { runWorkflow } from '../automation/engine.js';
+import { runWorkflow, cancelWorkflowRun } from '../automation/engine.js';
 import { recordAudit } from '../models/audit.js';
 import { jsonGet, jsonSet } from '../core/util.js';
 
@@ -74,4 +74,13 @@ automationRouter.post('/workflows/:id/run', ...write, asyncHandler(async (req, r
 automationRouter.get('/runs', requireUser, requireOrg, asyncHandler(async (req, res) => {
   const limit = Math.min(Math.max(parseInt(String(req.query.limit || '50'), 10) || 50, 1), 200);
   json(res, 200, { items: listWorkflowRuns(req.org!.id, limit) });
+}));
+
+automationRouter.post('/runs/:id/cancel', ...write, asyncHandler(async (req, res) => {
+  const result = cancelWorkflowRun(req.org!.id, req.params.id);
+  if (!result.ok) {
+    if (result.reason === 'not_found') throw notFound('Workflow run not found');
+    throw badRequest('Only a running workflow run can be cancelled');
+  }
+  json(res, 200, { ok: true, cancelling: true });
 }));

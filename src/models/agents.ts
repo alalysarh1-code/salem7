@@ -1,5 +1,6 @@
 import { getDb } from '../core/db.js';
 import { uid, now, jsonGet, jsonSet } from '../core/util.js';
+import { config } from '../core/config.js';
 
 /* ================= Templates (Agent Store catalog) ================= */
 export interface AgentTemplate {
@@ -151,6 +152,12 @@ export function listMessages(threadId: string, orgId: string, limit = 50): Array
   return getDb().prepare('SELECT * FROM agent_messages WHERE thread_id = ? AND org_id = ? ORDER BY created_at ASC LIMIT ?').all(threadId, orgId, limit) as Array<Record<string, unknown>>;
 }
 
+/** Most recent messages of a thread in chronological order (for LLM context). */
+export function listRecentMessages(threadId: string, orgId: string, limit = 10): Array<Record<string, unknown>> {
+  const rows = getDb().prepare('SELECT * FROM agent_messages WHERE thread_id = ? AND org_id = ? ORDER BY created_at DESC LIMIT ?').all(threadId, orgId, limit) as Array<Record<string, unknown>>;
+  return rows.reverse();
+}
+
 /* ================= Executions ================= */
 export function recordExecution(e: {
   orgId: string; agentId?: string | null; threadId?: string | null; channel?: string | null;
@@ -177,11 +184,21 @@ export function listExecutions(orgId: string, agentId?: string, limit = 50): Arr
 /* ================= Approvals ================= */
 export function createApproval(orgId: string, agentId: string | null, executionId: string | null, type: string, payload: unknown): string {
   const id = uid('appr');
-  getDb().prepare('INSERT INTO agent_approvals (id, org_id, agent_id, execution_id, type, payload, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(id, orgId, agentId, executionId, type, jsonSet(payload), 'pending', now());
+  const expiresAt = now() + Math.max(config.approvalExpiryHours, 1) * 60 * 60 * 1000;
+  getDb().prepare('INSERT INTO agent_approvals (id, org_id, agent_id, execution_id, type, payload, status, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(id, orgId, agentId, executionId, type, jsonSet(payload), 'pending', now(), expiresAt);
   return id;
 }
+export function expireStaleApprovals(orgId: string): void {
+  const ts = now();
+  getDb().prepare(
+    `UPDATE agent_approvals SET status = 'expired', resolved_at = ?
+     WHERE org_id = ? AND status = 'pending' AND expires_at IS NOT NULL AND expires_at < ?`,
+  ).run(ts, orgId, ts);
+}
+
 export function listApprovals(orgId: string, status?: string): Array<Record<string, unknown>> {
+  expireStaleApprovals(orgId);
   const db = getDb();
   const base = 'SELECT * FROM agent_approvals WHERE org_id = ?';
   if (status) return db.prepare(base + ' AND status = ? ORDER BY created_at DESC').all(orgId, status) as Array<Record<string, unknown>>;
@@ -220,4 +237,91 @@ export function listKnowledgeSources(orgId: string, agentId?: string): Array<Rec
   const db = getDb();
   if (agentId) return db.prepare('SELECT * FROM knowledge_sources WHERE org_id = ? AND (agent_id = ? OR agent_id IS NULL) ORDER BY updated_at DESC').all(orgId, agentId) as Array<Record<string, unknown>>;
   return db.prepare('SELECT * FROM knowledge_sources WHERE org_id = ? ORDER BY updated_at DESC').all(orgId) as Array<Record<string, unknown>>;
+}
+
+/* ================= Knowledge search (tenant-isolated, scored) =================
+ * Tokenizes the query (Latin + Arabic words), chunks each source's text into
+ * paragraph-sized passages, scores by term frequency, and returns the best
+ * excerpts with source attribution. Sources are always filtered by org_id
+ * (and by agent when an agent is specified), so one tenant's knowledge can
+ * never surface in another tenant's results. */
+export interface KnowledgeHit {
+  source_id: string; name: string; type: string; score: number; excerpt: string;
+}
+
+function knowledgeText(row: Record<string, unknown>): string {
+  const content = jsonGet<Record<string, unknown>>(row.content, {});
+  if (typeof content.text === 'string') return content.text;
+  return JSON.stringify(content);
+}
+
+function tokenize(text: string): string[] {
+  return text.toLowerCase().match(/[a-z0-9]+|[\u0600-\u06FF]+/g)?.filter((w) => w.length > 2) ?? [];
+}
+
+function countOccurrences(haystack: string, needle: string): number {
+  let count = 0;
+  let idx = haystack.indexOf(needle);
+  while (idx !== -1 && count < 10) {
+    count++;
+    idx = haystack.indexOf(needle, idx + needle.length);
+  }
+  return count;
+}
+
+export function searchKnowledgeSources(orgId: string, agentId: string | null | undefined, query: string, limit = 5): KnowledgeHit[] {
+  const sources = listKnowledgeSources(orgId, agentId ?? undefined);
+  const terms = tokenize(query);
+  const hits: KnowledgeHit[] = [];
+  for (const src of sources) {
+    const text = knowledgeText(src);
+    const chunks = text.split(/\n\s*\n/).map((c) => c.trim()).filter(Boolean);
+    const passages = chunks.length ? chunks : [text];
+    for (const passage of passages) {
+      const lower = passage.toLowerCase();
+      let score = 0;
+      for (const term of terms) score += countOccurrences(lower, term);
+      if (score <= 0) continue;
+      let firstIdx = -1;
+      for (const term of terms) {
+        const i = lower.indexOf(term);
+        if (i !== -1 && (firstIdx === -1 || i < firstIdx)) firstIdx = i;
+      }
+      const start = Math.max(0, (firstIdx === -1 ? 0 : firstIdx) - 40);
+      hits.push({
+        source_id: String(src.id), name: String(src.name), type: String(src.type),
+        score, excerpt: passage.slice(start, start + 400),
+      });
+    }
+  }
+  hits.sort((a, b) => b.score - a.score);
+  return hits.slice(0, Math.max(1, Math.min(limit, 20)));
+}
+
+export function getKnowledgeSource(orgId: string, id: string): Record<string, unknown> | undefined {
+  return getDb().prepare('SELECT * FROM knowledge_sources WHERE org_id = ? AND id = ?').get(orgId, id) as Record<string, unknown> | undefined;
+}
+
+export function deleteKnowledgeSource(orgId: string, id: string): boolean {
+  return getDb().prepare('DELETE FROM knowledge_sources WHERE org_id = ? AND id = ?').run(orgId, id).changes > 0;
+}
+
+/* ================= Workforce statistics (from real execution records) ================= */
+export function workforceStats(orgId: string): Array<Record<string, unknown>> {
+  return getDb().prepare(
+    `SELECT a.id AS agent_id, a.name AS agent_name, a.status AS agent_status,
+            a.used_budget, a.monthly_budget,
+            COUNT(e.id) AS executions,
+            COALESCE(SUM(CASE WHEN e.status LIKE 'success%' THEN 1 ELSE 0 END), 0) AS successes,
+            COALESCE(SUM(CASE WHEN e.status NOT LIKE 'success%' THEN 1 ELSE 0 END), 0) AS failures,
+            COALESCE(AVG(e.duration_ms), 0) AS avg_duration_ms,
+            COALESCE(SUM(e.cost), 0) AS total_cost,
+            COALESCE(SUM(e.tokens), 0) AS total_tokens,
+            MAX(e.created_at) AS last_execution_at
+     FROM installed_agents a
+     LEFT JOIN agent_executions e ON e.agent_id = a.id AND e.org_id = a.org_id
+     WHERE a.org_id = ?
+     GROUP BY a.id
+     ORDER BY executions DESC, a.name ASC`,
+  ).all(orgId) as Array<Record<string, unknown>>;
 }

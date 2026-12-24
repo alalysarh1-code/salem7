@@ -6,7 +6,7 @@ import { getDb } from '../core/db.js';
 import { listSecurityEvents } from '../core/security.js';
 import { config } from '../core/config.js';
 import { listPlans, upsertPlan, recordBillingEvent } from '../models/platform.js';
-import { updateOrg } from '../models/orgs.js';
+import { updateOrg, listMembers, getMembership, setMemberRole, removeMember, countMembersByRole, getOrgById } from '../models/orgs.js';
 import { recordAudit } from '../models/audit.js';
 import { jsonGet } from '../core/util.js';
 import type { AppRequest } from '../core/types.js';
@@ -71,6 +71,32 @@ adminRouter.patch('/organizations/:id', asyncHandler(async (req, res) => {
   const parsed = orgPatch.safeParse(req.body);
   if (!parsed.success) throw badRequest('Invalid organization update');
   updateOrg(req.params.id, { status: parsed.data.status, plan_id: parsed.data.plan_id ?? undefined });
+  json(res, 200, { ok: true });
+}));
+
+adminRouter.get('/organizations/:id/members', asyncHandler(async (req, res) => {
+  const org = getOrgById(req.params.id);
+  if (!org) throw notFound('Organization not found');
+  json(res, 200, { items: listMembers(req.params.id) });
+}));
+
+const memberRoleSchema = z.object({ role: z.enum(['owner', 'admin', 'manager', 'agent', 'member']) });
+adminRouter.patch('/organizations/:id/members/:userId', asyncHandler(async (req, res) => {
+  const parsed = memberRoleSchema.safeParse(req.body);
+  if (!parsed.success) throw badRequest('Invalid role');
+  const membership = getMembership(req.params.id, req.params.userId);
+  if (!membership) throw notFound('Membership not found');
+  const updated = setMemberRole(req.params.id, req.params.userId, parsed.data.role);
+  json(res, 200, { membership: updated });
+}));
+
+adminRouter.delete('/organizations/:id/members/:userId', asyncHandler(async (req, res) => {
+  const membership = getMembership(req.params.id, req.params.userId);
+  if (!membership) throw notFound('Membership not found');
+  if (membership.role === 'owner' && countMembersByRole(req.params.id, 'owner') <= 1) {
+    throw badRequest('Cannot remove the sole owner of an organization.');
+  }
+  removeMember(req.params.id, req.params.userId);
   json(res, 200, { ok: true });
 }));
 

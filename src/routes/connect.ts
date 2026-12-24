@@ -4,16 +4,17 @@ import { asyncHandler, requireUser, requireOrg, requireCap, json } from '../core
 import { badRequest, notFound } from '../core/errors.js';
 import {
   listIntegrations, getIntegration, createIntegration, updateIntegration, deleteIntegration,
-  findWhatsAppIntegrationByPhoneId, recordWebhookEvent, listWebhookEvents,
+  findWhatsAppIntegrationByPhoneId, recordWebhookEvent, listWebhookEvents, getIntegrationById,
 } from '../models/platform.js';
 import { listInstalledAgents, getInstalledAgent } from '../models/agents.js';
-import { getAdapter, verifyWebhook, parseWhatsAppPayload } from '../connect/channels.js';
+import { getAdapter, verifyWebhook, parseWhatsAppPayload, parseTelegramUpdate } from '../connect/channels.js';
 import { runAgentMessage } from '../ai/engine.js';
 import { config } from '../core/config.js';
 import { recordSecurityEvent } from '../core/security.js';
 import { recordAudit } from '../models/audit.js';
 import { jsonGet, jsonSet } from '../core/util.js';
 import { logger } from '../core/logger.js';
+import crypto from 'node:crypto';
 
 export const connectRouter = Router();
 const write = [requireUser, requireOrg, requireCap('manage_integrations')] as const;
@@ -28,10 +29,16 @@ function presentIntegration(i: Record<string, unknown>) {
   };
 }
 
-function computeStatus(type: string, cfg: Record<string, unknown>): string {
+function computeStatus(type: string, cfg: Record<string, unknown>, credentials: Record<string, unknown> = {}): string {
   if (type === 'test' || type === 'web_chat') return 'connected';
   if (type === 'whatsapp') {
     return config.whatsapp.accessToken && (cfg.phone_number_id || config.whatsapp.phoneNumberId) ? 'connected' : 'pending_credentials';
+  }
+  if (type === 'telegram') {
+    return credentials.bot_token || config.telegram.botToken ? 'connected' : 'pending_credentials';
+  }
+  if (type === 'email') {
+    return config.smtp.host ? 'connected' : 'pending_credentials';
   }
   return 'pending_credentials';
 }
@@ -52,7 +59,7 @@ connectRouter.post('/integrations', ...write, asyncHandler(async (req, res) => {
   const cfg = parsed.data.config ?? {};
   const created = createIntegration(req.org!.id, {
     type: parsed.data.type, name: parsed.data.name,
-    status: computeStatus(parsed.data.type, cfg),
+    status: computeStatus(parsed.data.type, cfg, parsed.data.credentials ?? {}),
     config: cfg, credentials: parsed.data.credentials ?? {},
   });
   recordAudit({ orgId: req.org!.id, userId: req.user!.id, action: 'integration.created', entity: 'integration', entityId: created.id, meta: { type: parsed.data.type } });
@@ -75,7 +82,8 @@ connectRouter.patch('/integrations/:id', ...write, asyncHandler(async (req, res)
   if (parsed.data.config !== undefined) patch.config = jsonSet(parsed.data.config);
   if (parsed.data.credentials !== undefined) patch.credentials = jsonSet(parsed.data.credentials);
   const cfg = parsed.data.config ?? jsonGet<Record<string, unknown>>(existing.config, {});
-  patch.status = parsed.data.status ?? computeStatus(existing.type, cfg);
+  const creds = parsed.data.credentials ?? jsonGet<Record<string, unknown>>(existing.credentials, {});
+  patch.status = parsed.data.status ?? computeStatus(existing.type, cfg, creds);
   const updated = updateIntegration(req.org!.id, req.params.id, patch as never);
   json(res, 200, { integration: presentIntegration(updated as unknown as Record<string, unknown>) });
 }));
@@ -193,4 +201,56 @@ connectRouter.get('/setup-guide/whatsapp', requireUser, requireOrg, asyncHandler
     verify_token_env: 'WHATSAPP_WEBHOOK_VERIFY_TOKEN',
     credentials_configured: Boolean(config.whatsapp.accessToken),
   });
+}));
+
+/* ---------------- Telegram Bot webhook ----------------
+ * POST /api/webhooks/telegram/:integrationId
+ * The integration id in the path routes to the tenant; when the integration
+ * config sets webhook_secret, Telegram must send it back in the
+ * X-Telegram-Bot-Api-Secret-Token header. Set the webhook URL in Telegram
+ * via: https://api.telegram.org/bot<TOKEN>/setWebhook?url=<PUBLIC>/api/webhooks/telegram/<id>&secret_token=<secret> */
+whatsappWebhookRouter.post('/telegram/:integrationId', asyncHandler(async (req, res) => {
+  const integration = getIntegrationById(req.params.integrationId);
+  if (!integration || integration.type !== 'telegram') {
+    res.status(404).json({ error: { code: 'not_found', message: 'Telegram integration not found' } });
+    return;
+  }
+  const cfg = jsonGet<Record<string, unknown>>(integration.config, {});
+  const expectedSecret = typeof cfg.webhook_secret === 'string' && cfg.webhook_secret ? cfg.webhook_secret : null;
+  const provided = String(req.headers['x-telegram-bot-api-secret-token'] || '');
+  const secretMatches = (a: string, b: string): boolean => {
+    const ba = Buffer.from(a); const bb = Buffer.from(b);
+    return ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
+  };
+  if (expectedSecret && !secretMatches(provided, expectedSecret)) {
+    recordSecurityEvent({ orgId: integration.org_id, type: 'telegram_webhook_secret_mismatch', severity: 'high', detail: { integrationId: integration.id } });
+    res.status(401).json({ error: { code: 'unauthorized', message: 'Invalid webhook secret' } });
+    return;
+  }
+  const messages = parseTelegramUpdate(req.body as unknown);
+  recordWebhookEvent(integration.org_id, integration.id, 'telegram.inbound', { count: messages.length }, 'processing');
+  let processed = 0;
+  for (const msg of messages) {
+    if (!msg.chatId || !msg.text) continue;
+    let agentId = typeof cfg.agent_id === 'string' ? cfg.agent_id : '';
+    if (!agentId) {
+      const agents = listInstalledAgents(integration.org_id).filter((a) => a.status === 'activated');
+      agentId = agents[0]?.id || '';
+    }
+    if (!agentId) {
+      recordWebhookEvent(integration.org_id, integration.id, 'telegram.inbound', { chat: msg.chatId }, 'no_agent_assigned');
+      continue;
+    }
+    const locale = /[\u0600-\u06FF]/.test(msg.text) ? 'ar' : 'en';
+    const result = await runAgentMessage({
+      orgId: integration.org_id, agentId, customerIdentifier: msg.chatId,
+      channel: 'telegram', text: msg.text, locale: locale as 'ar' | 'en',
+    });
+    if (result.ok && result.reply) {
+      const delivery = await getAdapter('telegram').send(integration, msg.chatId, result.reply);
+      logger.info('telegram reply attempted', { orgId: integration.org_id, delivery: delivery.status });
+    }
+    processed++;
+  }
+  json(res, 200, { ok: true, processed });
 }));

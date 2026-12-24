@@ -3,13 +3,13 @@ import { jsonGet, now } from '../core/util.js';
 import { config } from '../core/config.js';
 import {
   getInstalledAgent, getTemplateById, getOrCreateThread, addMessage,
-  recordExecution, setMemory, getMemory, addUsedBudget, type InstalledAgent,
+  recordExecution, setMemory, getMemory, addUsedBudget, listRecentMessages, type InstalledAgent,
 } from '../models/agents.js';
-import { recordUsage } from '../models/platform.js';
+import { recordUsage, getOrgPlanLimits, countUsage } from '../models/platform.js';
 import { recordSecurityEvent, detectInjection } from '../core/security.js';
 import { recordAudit } from '../models/audit.js';
 import { executeTool, type ToolContext, type ToolResult } from './tools.js';
-import { analyzeMessage, planForIntent, composeReply, maybePolishWithLLM, type Analysis } from './provider.js';
+import { analyzeMessage, planForIntent, composeReply, polishWithMeta, type Analysis } from './provider.js';
 import type { Locale } from '../core/i18n.js';
 import { logger } from '../core/logger.js';
 
@@ -79,6 +79,22 @@ export async function runAgentMessage(input: RunInput): Promise<RunResult> {
     return { ok: false, status: 'budget_exceeded', reply, intent: 'budget_exceeded', confidence: 1, executionId, threadId: thread.id, toolsUsed: [], blockedReason: 'Monthly budget exceeded.' };
   }
 
+  // Plan-limit guard: org-level monthly execution cap from the subscribed plan.
+  const { limits } = getOrgPlanLimits(input.orgId);
+  const monthlyCap = typeof limits.executions_monthly === 'number' ? limits.executions_monthly : -1;
+  if (monthlyCap > 0 && countUsage(input.orgId, 'agent_executions') >= monthlyCap) {
+    const reply = ar
+      ? 'وصلت مؤسستك إلى حد التنفيذات الشهري ضمن خطتها الحالية. يرجى ترقية الخطة من قسم الفوترة لمتابعة العمل.'
+      : 'Your organization has reached its monthly execution limit on the current plan. Please upgrade from Billing to continue.';
+    const executionId = recordExecution({
+      orgId: input.orgId, agentId: agent.id, threadId: thread.id, channel: input.channel,
+      customerIdentifier: input.customerIdentifier, intent: 'plan_limit_exceeded', input: input.text,
+      output: reply, toolsUsed: [], status: 'plan_limit_exceeded', cost: 0, tokens: 0, durationMs: Date.now() - started,
+    });
+    addMessage(thread.id, input.orgId, 'assistant', reply);
+    return { ok: false, status: 'plan_limit_exceeded', reply, intent: 'plan_limit_exceeded', confidence: 1, executionId, threadId: thread.id, toolsUsed: [], blockedReason: 'Plan monthly execution limit reached.' };
+  }
+
   if (agent.status !== 'activated' && !input.allowDraft) {
     return {
       ok: false, status: 'agent_inactive', reply: '', intent: 'generic', confidence: 0, threadId: thread.id,
@@ -134,10 +150,22 @@ export async function runAgentMessage(input: RunInput): Promise<RunResult> {
     systemInstruction: template?.system_instruction ?? null,
     locale: input.locale ?? 'en',
   });
-  const reply = await maybePolishWithLLM({
-    systemInstruction: template?.system_instruction ?? null,
+  // Per-employee AI configuration (Studio): provider/model override env defaults.
+  const agentProvider = typeof agentConfig.ai_provider === 'string' ? (agentConfig.ai_provider as string) : undefined;
+  const agentModel = typeof agentConfig.ai_model === 'string' ? (agentConfig.ai_model as string) : undefined;
+  const agentInstructions = typeof agentConfig.instructions === 'string' && agentConfig.instructions.trim()
+    ? (agentConfig.instructions as string)
+    : (template?.system_instruction ?? null);
+  // Conversation context for the LLM path (rules engine stays deterministic).
+  const history = listRecentMessages(thread.id, input.orgId, 9)
+    .slice(0, -1)
+    .map((m) => ({ role: String(m.role || 'user'), content: String(m.content || '') }));
+  const polished = await polishWithMeta({
+    systemInstruction: agentInstructions,
     userText: input.text, draft, locale: input.locale ?? 'en',
+    provider: agentProvider, model: agentModel, history,
   });
+  const reply = polished.text;
 
   const tokens = Math.ceil((input.text.length + reply.length) / 4);
   const cost = Math.round(tokens * 0.000002 * 100000) / 100000;
@@ -148,23 +176,27 @@ export async function runAgentMessage(input: RunInput): Promise<RunResult> {
   updateExecution(executionId, {
     output: reply, tools_used: JSON.stringify(results.map((r) => ({ tool: r.tool, ok: r.ok, pendingApproval: !!r.pendingApproval, error: r.error ?? null }))),
     status, cost, tokens, duration_ms: duration,
+    provider: polished.providerUsed, model: polished.modelUsed,
   });
   addMessage(thread.id, input.orgId, 'assistant', reply);
   addUsedBudget(input.orgId, agent.id, cost);
   recordUsage(input.orgId, 'agent_executions', 1, cost);
   recordUsage(input.orgId, 'ai_tokens', tokens, 0);
 
-  // Tenant-scoped agent memory: intent history + last contact linkage
-  const counts = (getMemory(input.orgId, agent.id, 'intent_counts') as Record<string, number>) || {};
-  counts[analysis.intent] = (counts[analysis.intent] || 0) + 1;
-  setMemory(input.orgId, agent.id, 'intent_counts', counts);
-  setMemory(input.orgId, agent.id, 'last_intent', analysis.intent);
+  // Tenant-scoped agent memory (policy: agentConfig.memory_enabled === false disables)
+  const memoryEnabled = agentConfig.memory_enabled !== false;
+  if (memoryEnabled) {
+    const counts = (getMemory(input.orgId, agent.id, 'intent_counts') as Record<string, number>) || {};
+    counts[analysis.intent] = (counts[analysis.intent] || 0) + 1;
+    setMemory(input.orgId, agent.id, 'intent_counts', counts);
+    setMemory(input.orgId, agent.id, 'last_intent', analysis.intent);
+  }
   const linked = results.find((r) => r.data?.contact_id);
   if (linked?.data?.contact_id) {
     getDb().prepare('UPDATE agent_threads SET crm_contact_id = ? WHERE id = ?').run(String(linked.data.contact_id), thread.id);
   }
   if (input.actorUserId) {
-    recordAudit({ orgId: input.orgId, userId: input.actorUserId, action: 'agent.execute', entity: 'installed_agent', entityId: agent.id, meta: { intent: analysis.intent, tools: results.map((r) => r.tool), provider: config.ai.provider } });
+    recordAudit({ orgId: input.orgId, userId: input.actorUserId, action: 'agent.execute', entity: 'installed_agent', entityId: agent.id, meta: { intent: analysis.intent, tools: results.map((r) => r.tool), provider: polished.providerUsed, model: polished.modelUsed } });
   }
   logger.info('agent execution complete', { orgId: input.orgId, agentId: agent.id, intent: analysis.intent, status, tools: results.length });
   return { ok: true, status, reply, intent: analysis.intent, confidence: analysis.confidence, executionId, threadId: thread.id, toolsUsed: results };

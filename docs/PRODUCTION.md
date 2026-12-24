@@ -1,0 +1,95 @@
+# ENJAZ FORCE — Production Operations
+
+## Build & run
+
+```bash
+npm ci
+npm run build        # strict TypeScript -> dist/
+NODE_ENV=production \
+SESSION_SECRET='<32+ random characters>' \
+PUBLIC_BASE_URL=https://your-domain.example \
+npm run start:prod   # node dist/server.js
+```
+
+In production the server **refuses to boot** with a weak/missing
+`SESSION_SECRET` (<32 chars or a known default) or a non-HTTPS
+`PUBLIC_BASE_URL`, and when `AI_PROVIDER=openai` is set without
+`OPENAI_API_KEY`. This fails fast instead of running insecurely.
+
+Docker (multi-stage, non-root, healthcheck on `/api/health`):
+
+```bash
+docker build -t enjaz-force .
+docker run --rm -p 3000:3000 \
+  -e SESSION_SECRET='<32+ random chars>' \
+  -e PUBLIC_BASE_URL=https://your-domain.example \
+  -v enjaz-data:/app/data enjaz-force
+```
+
+## Health & readiness
+
+- `GET /api/health` (alias `/healthz`): liveness.
+- `GET /api/ready` (alias `/readyz`): readiness — SQLite health, schema
+  version (currently **2**), and PostgreSQL pool health when `DATABASE_URL`
+  is configured. Returns 503 when not ready.
+
+## Database: current runtime and PostgreSQL path
+
+- **Current runtime:** SQLite via the built-in `node:sqlite` driver (WAL,
+  foreign keys, busy timeout), with versioned idempotent migrations applied
+  on boot (`schema_migrations`, currently v2: `users.token_version`,
+  `agent_approvals.expires_at`, `agent_executions.provider/model`,
+  `login_attempts`).
+- **PostgreSQL (prepared, not yet the runtime cutover):**
+  `db/migrations/postgres/001_initial.sql` contains the full PostgreSQL
+  schema (40 tables, migrations v1+v2) and `src/core/postgres.ts` provides
+  the `pg` pool + health checks used by readiness. Verify the migration at
+  any time against an embedded PostgreSQL engine:
+
+  ```bash
+  node scripts/verify-postgres-migration.mjs
+  # [pg] tables=40 migrations=1,2 users.token_version=1
+  ```
+
+  Honesty note: application repositories still execute against SQLite
+  today. Do **not** present a PostgreSQL-backed deployment as live until
+  the repository cutover is implemented and verified end-to-end. The
+  migration path is deliberately staged so data can be moved with a
+  verified dump/restore instead of a risky in-place conversion.
+
+## Backup & restore (SQLite runtime)
+
+```bash
+npm run backup   # WAL checkpoint + integrity_check + copy + SHA-256 sidecar
+```
+
+Backups land in `./backups/` (override `BACKUP_DIR`). Store them off-host
+and test restores regularly. Also back up `DOCUMENTS_PATH`
+(`./data/documents` by default) next to the database — generated AI
+documents live there, keyed by organization id.
+
+Restore:
+
+1. Stop the server.
+2. Copy a verified backup over `DATABASE_PATH` (delete stale `-wal`/`-shm`).
+3. Start the server and confirm `GET /api/ready` reports
+   `schemaVersion: 2` and database `ok`.
+
+For a future PostgreSQL runtime use `pg_dump -Fc "$DATABASE_URL"` /
+`pg_restore` per your provider's process.
+
+## Integrations in production
+
+See [`INTEGRATIONS.md`](./INTEGRATIONS.md). Summary of credential states —
+the platform never simulates a successful connection:
+
+- **WhatsApp:** live when `WHATSAPP_ACCESS_TOKEN` + phone number id exist.
+- **Telegram:** live send when a bot token is set (per-integration
+  `credentials.bot_token`, else `TELEGRAM_BOT_TOKEN`); inbound via webhook
+  with an optional `webhook_secret` header check.
+- **Email:** live SMTP send when `SMTP_HOST` is configured; otherwise the
+  email tool reports failure and records the attempt as not sent.
+- **AI provider:** `rules` (built-in, zero-config) or OpenAI-compatible
+  (`AI_PROVIDER=openai` + `OPENAI_API_KEY`); per-employee provider/model
+  overrides live in Studio agent config, with retry + SSRF guarding on the
+  configured base URL.

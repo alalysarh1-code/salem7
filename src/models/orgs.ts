@@ -114,3 +114,19 @@ export function getInvitationByToken(token: string): { id: string; org_id: strin
 export function markInvitationUsed(token: string): void {
   getDb().prepare('UPDATE invitations SET used_at = ? WHERE token = ?').run(now(), token);
 }
+
+/* ---------------- Membership administration (platform / org admins) ---------------- */
+export function setMemberRole(orgId: string, userId: string, role: string): OrgMember | undefined {
+  const db = getDb();
+  db.prepare('UPDATE org_members SET role = ? WHERE org_id = ? AND user_id = ?').run(role, orgId, userId);
+  return db.prepare('SELECT * FROM org_members WHERE org_id = ? AND user_id = ?').get(orgId, userId) as unknown as OrgMember | undefined;
+}
+
+export function removeMember(orgId: string, userId: string): boolean {
+  return getDb().prepare('DELETE FROM org_members WHERE org_id = ? AND user_id = ?').run(orgId, userId).changes > 0;
+}
+
+export function countMembersByRole(orgId: string, role: string): number {
+  const r = getDb().prepare('SELECT COUNT(*) AS c FROM org_members WHERE org_id = ? AND role = ?').get(orgId, role) as { c: number };
+  return r.c;
+}
