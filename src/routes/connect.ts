@@ -43,8 +43,8 @@ connectRouter.get('/integrations', requireUser, requireOrg, asyncHandler(async (
 const intSchema = z.object({
   type: z.string().min(1).max(60),
   name: z.string().min(1).max(160),
-  config: z.record(z.unknown()).optional(),
-  credentials: z.record(z.unknown()).optional(),
+  config: z.record(z.string(), z.unknown()).optional(),
+  credentials: z.record(z.string(), z.unknown()).optional(),
 });
 connectRouter.post('/integrations', ...write, asyncHandler(async (req, res) => {
   const parsed = intSchema.safeParse(req.body);
@@ -61,8 +61,8 @@ connectRouter.post('/integrations', ...write, asyncHandler(async (req, res) => {
 
 const patchSchema = z.object({
   name: z.string().min(1).max(160).optional(),
-  config: z.record(z.unknown()).optional(),
-  credentials: z.record(z.unknown()).optional(),
+  config: z.record(z.string(), z.unknown()).optional(),
+  credentials: z.record(z.string(), z.unknown()).optional(),
   status: z.string().max(40).optional(),
 });
 connectRouter.patch('/integrations/:id', ...write, asyncHandler(async (req, res) => {

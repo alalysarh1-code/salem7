@@ -1,14 +1,15 @@
 import express from 'express';
 import path from 'node:path';
 import fs from 'node:fs';
-import { config } from './core/config.js';
-import { getDb } from './core/db.js';
+import { config, assertProductionConfig } from './core/config.js';
+import { getDb, dbHealth, closeDb } from './core/db.js';
 import { logger } from './core/logger.js';
 import { contextMiddleware } from './middleware/auth.js';
 import { errorHandler, json } from './core/api.js';
-import { securityHeaders, rateLimit } from './core/security.js';
+import { securityHeaders, rateLimit, csrfOriginGuard } from './core/security.js';
 import { seedPlatformData } from './core/seed.js';
-import { startScheduler } from './automation/engine.js';
+import { startScheduler, stopScheduler } from './automation/engine.js';
+import { isPostgresConfigured, postgresHealth, closePgPool } from './core/postgres.js';
 import { authRouter } from './routes/auth.js';
 import { orgsRouter } from './routes/orgs.js';
 import { crmRouter } from './routes/crm.js';
@@ -24,18 +25,35 @@ export function createApp() {
   app.disable('x-powered-by');
   app.use(securityHeaders);
   app.use(express.json({ limit: '1mb' }));
+  app.use(csrfOriginGuard);
   app.use(contextMiddleware);
 
-  app.get('/api/health', (_req, res) => {
-    json(res, 200, {
-      status: 'ok',
-      service: 'ENJAZ FORCE',
-      aiProvider: config.ai.provider,
-      whatsappConfigured: Boolean(config.whatsapp.accessToken),
-      billingProvider: config.billing.provider,
+  const healthPayload = () => ({
+    status: 'ok',
+    service: 'ENJAZ FORCE',
+    aiProvider: config.ai.provider,
+    whatsappConfigured: Boolean(config.whatsapp.accessToken),
+    billingProvider: config.billing.provider,
+    time: new Date().toISOString(),
+  });
+  // Liveness: process is up (no dependency checks).
+  app.get('/api/health', (_req, res) => json(res, 200, healthPayload()));
+  app.get('/healthz', (_req, res) => json(res, 200, healthPayload()));
+  // Readiness: DB reachable + migrations applied (+ Postgres when configured).
+  const readiness = async (_req: express.Request, res: express.Response) => {
+    const db = dbHealth();
+    const pg = await postgresHealth();
+    const ready = db.ok && (!pg.configured || pg.ok);
+    json(res, ready ? 200 : 503, {
+      status: ready ? 'ready' : 'not_ready',
+      database: db.ok ? 'ok' : 'error',
+      schemaVersion: db.schemaVersion,
+      postgres: { configured: isPostgresConfigured(), ok: pg.ok },
       time: new Date().toISOString(),
     });
-  });
+  };
+  app.get('/api/ready', readiness);
+  app.get('/readyz', readiness);
 
   // Rate limits: strict on auth, generous elsewhere.
   app.use('/api/auth', rateLimit({ windowMs: 60_000, max: 20, keyPrefix: 'auth' }), authRouter);
@@ -68,6 +86,7 @@ export function createApp() {
 }
 
 export function startServer() {
+  assertProductionConfig();
   getDb();
   const seeded = seedPlatformData();
   logger.info('platform catalog seeded', seeded);
@@ -76,6 +95,33 @@ export function startServer() {
   const server = app.listen(config.port, config.host, () => {
     logger.info('ENJAZ FORCE listening', { url: `http://${config.host}:${config.port}`, env: config.nodeEnv, aiProvider: config.ai.provider });
   });
+
+  // Graceful shutdown: drain HTTP, stop scheduler/jobs, checkpoint+close DBs.
+  let shuttingDown = false;
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    logger.info('graceful shutdown started', { signal });
+    const force = setTimeout(() => {
+      logger.error('graceful shutdown timed out, forcing exit');
+      process.exit(1);
+    }, 10000);
+    force.unref();
+    server.close(async () => {
+      try {
+        stopScheduler();
+        await closePgPool();
+        closeDb();
+        logger.info('graceful shutdown complete');
+        process.exit(0);
+      } catch (e) {
+        logger.error('error during shutdown', { error: e instanceof Error ? e.message : String(e) });
+        process.exit(1);
+      }
+    });
+  };
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.once('SIGINT', () => shutdown('SIGINT'));
   return server;
 }
 

@@ -8,6 +8,7 @@ export interface User {
   name: string;
   locale: Locale;
   is_platform_admin: number;
+  token_version: number;
   created_at: number;
   updated_at: number;
 }

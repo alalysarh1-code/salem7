@@ -22,3 +22,5 @@ export const notFound = (msg = 'Resource not found') => new HttpError(404, 'not_
 export const conflict = (msg = 'Resource already exists') => new HttpError(409, 'conflict', msg);
 export const tooMany = (msg = 'Too many requests') => new HttpError(429, 'rate_limited', msg);
 export const internal = (msg = 'Internal server error') => new HttpError(500, 'internal', msg);
+export const accountLocked = (msg = 'Account temporarily locked due to repeated failed sign-in attempts') =>
+  new HttpError(429, 'account_locked', msg);

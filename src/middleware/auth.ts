@@ -22,7 +22,11 @@ export async function contextMiddleware(req: Request, _res: Response, next: Next
     const payload = verifySession(token);
     if (payload) {
       const user = getUserById(payload.sub);
-      if (user) {
+      // Session revocation: tokens issued before a password change / revoke
+      // carry an older tv than users.token_version and are rejected.
+      // Legacy tokens without tv are only honoured while token_version is 0.
+      const tokenVersionOk = !user ? false : (payload.tv === undefined ? Number(user.token_version || 0) === 0 : payload.tv === Number(user.token_version || 0));
+      if (user && tokenVersionOk) {
         r.user = user;
         r.locale = isLocale(user.locale) ? user.locale : r.locale;
         if (cookies['enf_locale'] && isLocale(cookies['enf_locale'])) r.locale = cookies['enf_locale'];

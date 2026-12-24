@@ -20,10 +20,16 @@ export function securityHeaders(req: Request, res: Response, next: NextFunction)
 interface Bucket { count: number; resetAt: number }
 const buckets = new Map<string, Bucket>();
 
+export function clientIp(req: Request): string {
+  const fwd = req.headers['x-forwarded-for'];
+  const first = Array.isArray(fwd) ? fwd[0] : fwd?.split(',')[0]?.trim();
+  return first || req.socket.remoteAddress || 'unknown';
+}
+
 export function rateLimit(opts: { windowMs: number; max: number; keyPrefix?: string }) {
   const prefix = opts.keyPrefix ?? 'rl';
   return (req: Request, res: Response, next: NextFunction): void => {
-    const ip = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.socket.remoteAddress || 'unknown';
+    const ip = clientIp(req);
     const key = `${prefix}:${ip}:${req.path}`;
     const t = Date.now();
     let b = buckets.get(key);
@@ -78,4 +84,47 @@ const INJECTION_PATTERNS: RegExp[] = [
 
 export function detectInjection(text: string): boolean {
   return INJECTION_PATTERNS.some((re) => re.test(text));
+}
+
+/* ---------------- CSRF / cross-origin mutation guard ----------------
+ * The API authenticates with an HttpOnly cookie. Browsers always send
+ * Origin on cross-site POSTs, so for state-changing /api/* requests that
+ * carry a session cookie we require Origin (when present) to match the
+ * request Host. Non-browser clients (webhooks, API keys, tests without a
+ * session cookie) are unaffected. Webhook endpoints are exempt. */
+export function csrfOriginGuard(req: Request, res: Response, next: NextFunction): void {
+  const method = req.method.toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return next();
+  if (!req.path.startsWith('/api/')) return next();
+  if (req.path.startsWith('/api/webhooks')) return next();
+  const cookie = req.headers.cookie || '';
+  if (!cookie.includes('enf_session=')) return next();
+  const origin = req.headers.origin;
+  if (!origin) return next(); // same-origin navigations/fetch omit cross checks; SameSite=Lax covers cookies
+  let originHost = '';
+  try { originHost = new URL(origin).host; } catch { /* malformed origin */ }
+  const host = String(req.headers.host || '');
+  if (!originHost || originHost !== host) {
+    res.status(403).json({ error: { code: 'csrf_rejected', message: 'Cross-origin request rejected.' } });
+    return;
+  }
+  next();
+}
+
+/* ---------------- SSRF guard for outbound provider URLs ----------------
+ * Provider base URLs come from server env (operator-controlled), but we
+ * still refuse obviously internal/link-local targets in production so a
+ * misconfiguration cannot turn the LLM polish call into an internal probe. */
+export function isSafeOutboundUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+    const h = u.hostname.toLowerCase();
+    if (h === 'localhost' || h === '::1' || h.endsWith('.local') || h.endsWith('.internal')) return false;
+    if (/^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h)) return false;
+    if (h === 'metadata.google.internal') return false;
+    return true;
+  } catch {
+    return false;
+  }
 }

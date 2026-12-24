@@ -2,6 +2,7 @@ import type { Request, Response, NextFunction } from 'express';
 import { HttpError, unauthorized, forbidden, badRequest, notFound, conflict } from './errors.js';
 import { can, type AppAction } from './util.js';
 import type { AppRequest } from './types.js';
+import { config } from './config.js';
 
 export function parseCookies(req: Request): Record<string, string> {
   const header = req.headers.cookie;
@@ -19,6 +20,7 @@ export function parseCookies(req: Request): Record<string, string> {
 
 export function setCookie(res: Response, name: string, value: string, opts: { maxAge?: number; httpOnly?: boolean; sameSite?: 'lax' | 'strict' | 'none' } = {}): void {
   const parts = [`${name}=${encodeURIComponent(value)}`, 'Path=/', 'HttpOnly', `SameSite=${opts.sameSite ?? 'lax'}`];
+  if (config.nodeEnv === 'production') parts.push('Secure');
   if (opts.maxAge) parts.push(`Max-Age=${opts.maxAge}`);
   if (opts.httpOnly === false) parts.splice(parts.indexOf('HttpOnly'), 1);
   const prev = res.getHeader('Set-Cookie');
@@ -29,7 +31,8 @@ export function setCookie(res: Response, name: string, value: string, opts: { ma
 }
 
 export function clearCookie(res: Response, name: string): void {
-  res.setHeader('Set-Cookie', `${name}=; Path=/; HttpOnly; Max-Age=0; SameSite=lax`);
+  const secure = config.nodeEnv === 'production' ? '; Secure' : '';
+  res.setHeader('Set-Cookie', `${name}=; Path=/; HttpOnly; Max-Age=0; SameSite=lax${secure}`);
 }
 
 export function json(res: Response, status: number, data: unknown): void {

@@ -30,6 +30,11 @@ export const config = {
   sessionSecret: str('SESSION_SECRET', 'dev-insecure-secret-change-me'),
   jwtIssuer: str('JWT_ISSUER', 'enjaz-force'),
   databasePath: path.resolve(process.cwd(), str('DATABASE_PATH', './data/enjaz.db')),
+  /* Postgres connection string (production target). Runtime currently uses
+     SQLite locally; see src/core/postgres.ts + db/migrations/postgres/. */
+  databaseUrl: str('DATABASE_URL'),
+  workflowTimeoutMs: int('WORKFLOW_TIMEOUT_MS', 120000),
+  approvalExpiryHours: int('APPROVAL_EXPIRY_HOURS', 48),
   ai: {
     provider: str('AI_PROVIDER', 'rules'),
     openaiApiKey: str('OPENAI_API_KEY'),
@@ -44,6 +49,14 @@ export const config = {
     apiVersion: str('WHATSAPP_API_VERSION', 'v19.0'),
   },
   email: { smtpHost: str('EMAIL_SMTP_HOST') },
+  smtp: {
+    host: str('SMTP_HOST', str('EMAIL_SMTP_HOST')),
+    port: int('SMTP_PORT', 587),
+    secure: bool('SMTP_SECURE', false),
+    user: str('SMTP_USER'),
+    pass: str('SMTP_PASS'),
+    from: str('SMTP_FROM', 'ENJAZ FORCE <no-reply@enjaz.force>'),
+  },
   telegram: { botToken: str('TELEGRAM_BOT_TOKEN') },
   billing: {
     provider: str('BILLING_PROVIDER', 'manual'),
@@ -53,3 +66,36 @@ export const config = {
 };
 
 export type AppConfig = typeof config;
+
+/* ---------------- Production configuration validation ----------------
+ * Pure function (unit-testable). In production the server refuses to boot
+ * with the insecure development defaults instead of silently running
+ * with a known JWT secret. */
+export interface ConfigProblem { field: string; message: string }
+
+export function validateProductionConfig(cfg: typeof config): ConfigProblem[] {
+  const problems: ConfigProblem[] = [];
+  if (cfg.nodeEnv !== 'production') return problems;
+  const weak = ['', 'dev-insecure-secret-change-me', 'change-me-to-a-long-random-string', 'secret', 'changeme'];
+  if (weak.includes(cfg.sessionSecret) || cfg.sessionSecret.length < 32) {
+    problems.push({ field: 'SESSION_SECRET', message: 'SESSION_SECRET must be a random value of at least 32 characters in production.' });
+  }
+  if (!cfg.publicBaseUrl.startsWith('https://')) {
+    problems.push({ field: 'PUBLIC_BASE_URL', message: 'PUBLIC_BASE_URL must use https:// in production.' });
+  }
+  if (cfg.whatsapp.accessToken && !cfg.whatsapp.phoneNumberId) {
+    problems.push({ field: 'WHATSAPP_PHONE_NUMBER_ID', message: 'WHATSAPP_ACCESS_TOKEN is set but WHATSAPP_PHONE_NUMBER_ID is missing.' });
+  }
+  if (cfg.ai.provider === 'openai' && !cfg.ai.openaiApiKey) {
+    problems.push({ field: 'OPENAI_API_KEY', message: 'AI_PROVIDER=openai requires OPENAI_API_KEY, or set AI_PROVIDER=rules.' });
+  }
+  return problems;
+}
+
+export function assertProductionConfig(cfg: typeof config = config): void {
+  const problems = validateProductionConfig(cfg);
+  if (problems.length) {
+    for (const p of problems) process.stderr.write(`[config] ${p.field}: ${p.message}\n`);
+    throw new Error(`Invalid production configuration (${problems.length} problem(s)). Refusing to start.`);
+  }
+}

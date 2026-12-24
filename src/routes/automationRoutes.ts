@@ -21,8 +21,8 @@ automationRouter.get('/workflows', requireUser, requireOrg, asyncHandler(async (
 const wfSchema = z.object({
   name: z.string().min(1).max(160),
   description: z.string().max(1000).optional(),
-  trigger: z.record(z.unknown()).optional(),
-  steps: z.array(z.record(z.unknown())).optional(),
+  trigger: z.record(z.string(), z.unknown()).optional(),
+  steps: z.array(z.record(z.string(), z.unknown())).optional(),
   status: z.enum(['draft', 'active', 'inactive']).optional(),
 });
 automationRouter.post('/workflows', ...write, asyncHandler(async (req, res) => {

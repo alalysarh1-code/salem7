@@ -97,7 +97,7 @@ const planSchema = z.object({
   slug: z.string().min(1), name: z.string().min(1), name_ar: z.string().optional(),
   description: z.string().optional(), price_monthly: z.number().min(0).optional(),
   currency: z.string().length(3).optional(), features: z.array(z.string()).optional(),
-  limits: z.record(z.unknown()).optional(), trial_days: z.number().int().min(0).optional(),
+  limits: z.record(z.string(), z.unknown()).optional(), trial_days: z.number().int().min(0).optional(),
   status: z.enum(['active', 'inactive']).optional(),
 });
 adminRouter.post('/plans', asyncHandler(async (req, res) => {

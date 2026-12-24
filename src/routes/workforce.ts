@@ -34,7 +34,7 @@ workforceRouter.get('/agents', requireUser, requireOrg, asyncHandler(async (req,
 const createSchema = z.object({
   name: z.string().min(1).max(120),
   template_id: z.string().optional(),
-  config: z.record(z.unknown()).optional(),
+  config: z.record(z.string(), z.unknown()).optional(),
   permissions: z.array(z.string()).optional(),
   tool_overrides: z.array(z.string()).optional(),
   monthly_budget: z.number().min(0).optional(),
@@ -65,7 +65,7 @@ workforceRouter.get('/agents/:id', requireUser, requireOrg, asyncHandler(async (
 
 const patchSchema = z.object({
   name: z.string().min(1).max(120).optional(),
-  config: z.record(z.unknown()).optional(),
+  config: z.record(z.string(), z.unknown()).optional(),
   permissions: z.array(z.string()).optional(),
   tool_overrides: z.array(z.string()).optional(),
   knowledge: z.array(z.unknown()).optional(),
@@ -191,7 +191,7 @@ const kbSchema = z.object({
   agent_id: z.string().optional().nullable(),
   name: z.string().min(1).max(200),
   type: z.string().min(1).max(60),
-  content: z.union([z.string(), z.record(z.unknown())]).optional(),
+  content: z.union([z.string(), z.record(z.string(), z.unknown())]).optional(),
 });
 workforceRouter.post('/knowledge', ...write, asyncHandler(async (req, res) => {
   const parsed = kbSchema.safeParse(req.body);

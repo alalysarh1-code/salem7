@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS users (
   name TEXT NOT NULL DEFAULT '',
   locale TEXT NOT NULL DEFAULT 'en',
   is_platform_admin INTEGER NOT NULL DEFAULT 0,
+  token_version INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -197,6 +198,7 @@ CREATE TABLE IF NOT EXISTS agent_executions (
   id TEXT PRIMARY KEY, org_id TEXT NOT NULL, agent_id TEXT, thread_id TEXT, channel TEXT,
   customer_identifier TEXT, intent TEXT, input TEXT, output TEXT, tools_used TEXT DEFAULT '[]',
   status TEXT DEFAULT 'success', cost REAL DEFAULT 0, tokens INTEGER DEFAULT 0, duration_ms INTEGER,
+  provider TEXT, model TEXT,
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_exec_org ON agent_executions(org_id);
@@ -218,7 +220,7 @@ CREATE INDEX IF NOT EXISTS idx_msgs_thread ON agent_messages(thread_id);
 CREATE TABLE IF NOT EXISTS agent_approvals (
   id TEXT PRIMARY KEY, org_id TEXT NOT NULL, agent_id TEXT, execution_id TEXT, type TEXT,
   payload TEXT DEFAULT '{}', status TEXT DEFAULT 'pending', resolved_by TEXT,
-  created_at INTEGER NOT NULL, resolved_at INTEGER
+  created_at INTEGER NOT NULL, resolved_at INTEGER, expires_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_approvals_org ON agent_approvals(org_id);
 
@@ -308,7 +310,79 @@ CREATE TABLE IF NOT EXISTS security_events (
 CREATE TABLE IF NOT EXISTS platform_settings (
   id TEXT PRIMARY KEY, value TEXT DEFAULT '{}', updated_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS login_attempts (
+  email TEXT NOT NULL, ip TEXT NOT NULL, failures INTEGER NOT NULL DEFAULT 0,
+  locked_until INTEGER, updated_at INTEGER NOT NULL,
+  PRIMARY KEY(email, ip)
+);
 `;
+}
+
+/* ---------------- Migrations (versioned, idempotent) ----------------
+ * v1: baseline schema (schemaSql above, applied via IF NOT EXISTS).
+ * v2: token_version (session revocation), approvals.expires_at,
+ *     executions.provider/model, login_attempts lockout table.
+ * Additive column changes are guarded by PRAGMA table_info so re-runs and
+ * upgrades of existing databases are safe. A failing migration aborts boot
+ * instead of leaving a half-migrated schema silently in place. */
+export const CURRENT_SCHEMA_VERSION = 2;
+
+function columnExists(db: DatabaseSyncType, table: string, column: string): boolean {
+  const rows = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  return rows.some((r) => r.name === column);
+}
+
+function addColumnIfMissing(db: DatabaseSyncType, table: string, column: string, ddl: string): void {
+  if (!columnExists(db, table, column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
+}
+
+export function getMigrationVersion(db: DatabaseSyncType): number {
+  try {
+    const r = db.prepare('SELECT MAX(version) AS v FROM schema_migrations').get() as { v: number | null };
+    return r?.v ?? 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function applyMigrations(db: DatabaseSyncType): number {
+  const applied = getMigrationVersion(db);
+  const nowMs = Date.now();
+  const record = (version: number, name: string) =>
+    db.prepare('INSERT OR IGNORE INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)').run(version, name, nowMs);
+  if (applied < 1) record(1, 'baseline');
+  if (applied < 2) {
+    addColumnIfMissing(db, 'users', 'token_version', 'INTEGER NOT NULL DEFAULT 0');
+    addColumnIfMissing(db, 'agent_approvals', 'expires_at', 'INTEGER');
+    addColumnIfMissing(db, 'agent_executions', 'provider', 'TEXT');
+    addColumnIfMissing(db, 'agent_executions', 'model', 'TEXT');
+    db.exec('CREATE TABLE IF NOT EXISTS login_attempts (email TEXT NOT NULL, ip TEXT NOT NULL, failures INTEGER NOT NULL DEFAULT 0, locked_until INTEGER, updated_at INTEGER NOT NULL, PRIMARY KEY(email, ip))');
+    record(2, 'session-revocation-approvals-expiry-lockout');
+  }
+  return getMigrationVersion(db);
+}
+
+export function dbHealth(): { ok: boolean; schemaVersion: number } {
+  try {
+    const db = getDb();
+    const r = db.prepare('SELECT COUNT(*) AS c FROM users').get() as { c: number };
+    return { ok: typeof r.c === 'number', schemaVersion: getMigrationVersion(db) };
+  } catch {
+    return { ok: false, schemaVersion: 0 };
+  }
+}
+
+export function closeDb(): void {
+  if (_db) {
+    try { _db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); } catch { /* ignore */ }
+    try { _db.close(); } catch { /* ignore */ }
+    _db = null;
+  }
 }
 
 export function getDb(): DatabaseSyncType {
@@ -317,10 +391,12 @@ export function getDb(): DatabaseSyncType {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
   const db = new DatabaseSync(dbPath);
   db.exec('PRAGMA journal_mode = WAL');
+  db.exec('PRAGMA busy_timeout = 5000');
   db.exec('PRAGMA foreign_keys = ON');
   db.exec(schemaSql());
+  const version = applyMigrations(db);
   _db = db;
-  logger.info('database ready (node:sqlite)', { path: dbPath });
+  logger.info('database ready (node:sqlite)', { path: dbPath, schemaVersion: version });
   return db;
 }
 

@@ -168,7 +168,18 @@ export async function schedulerTick(): Promise<void> {
   }
 }
 
-export function startScheduler(): void {
-  setInterval(() => { void schedulerTick(); }, 60_000);
+let _schedulerTimer: ReturnType<typeof setInterval> | null = null;
+
+export function startScheduler(): ReturnType<typeof setInterval> {
+  if (_schedulerTimer) return _schedulerTimer;
+  _schedulerTimer = setInterval(() => { void schedulerTick(); }, 60_000);
   logger.info('automation scheduler started');
+  return _schedulerTimer;
+}
+
+export function stopScheduler(): void {
+  if (_schedulerTimer) {
+    clearInterval(_schedulerTimer);
+    _schedulerTimer = null;
+  }
 }

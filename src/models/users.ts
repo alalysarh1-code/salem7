@@ -15,8 +15,8 @@ export async function createUser(opts: {
   const id = uid('usr');
   const ts = now();
   db.prepare(
-    `INSERT INTO users (id, email, password_hash, name, locale, is_platform_admin, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO users (id, email, password_hash, name, locale, is_platform_admin, token_version, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`,
   ).run(
     id,
     opts.email.toLowerCase(),
@@ -46,4 +46,55 @@ export async function checkPassword(user: User, password: string): Promise<boole
 
 export function setLocale(userId: string, locale: Locale): void {
   getDb().prepare('UPDATE users SET locale = ?, updated_at = ? WHERE id = ?').run(locale, now(), userId);
+}
+
+/* ---------------- Password change & session revocation ----------------
+ * Bumping token_version invalidates every JWT issued before the change
+ * (middleware compares payload.tv against users.token_version). */
+export async function setPasswordAndRevokeSessions(userId: string, newPassword: string): Promise<number> {
+  const hash = await hashPassword(newPassword);
+  const db = getDb();
+  db.prepare('UPDATE users SET password_hash = ?, token_version = token_version + 1, updated_at = ? WHERE id = ?')
+    .run(hash, now(), userId);
+  const u = getUserById(userId);
+  return u ? Number(u.token_version || 0) : 0;
+}
+
+export function revokeAllSessions(userId: string): number {
+  getDb().prepare('UPDATE users SET token_version = token_version + 1, updated_at = ? WHERE id = ?').run(now(), userId);
+  const u = getUserById(userId);
+  return u ? Number(u.token_version || 0) : 0;
+}
+
+/* ---------------- Login lockout (persistent, per email+IP) ---------------- */
+export const LOGIN_MAX_FAILURES = 5;
+export const LOGIN_LOCK_MS = 15 * 60 * 1000;
+
+export function getLoginLock(email: string, ip: string): { locked: boolean; lockedUntil: number | null; failures: number } {
+  const r = getDb().prepare('SELECT failures, locked_until FROM login_attempts WHERE email = ? AND ip = ?')
+    .get(email.toLowerCase(), ip) as { failures: number; locked_until: number | null } | undefined;
+  if (!r) return { locked: false, lockedUntil: null, failures: 0 };
+  const locked = r.locked_until !== null && r.locked_until > now();
+  return { locked, lockedUntil: r.locked_until, failures: Number(r.failures || 0) };
+}
+
+export function recordFailedLogin(email: string, ip: string): { failures: number; lockedUntil: number | null } {
+  const db = getDb();
+  const e = email.toLowerCase();
+  const ts = now();
+  const existing = db.prepare('SELECT failures, locked_until FROM login_attempts WHERE email = ? AND ip = ?').get(e, ip) as
+    | { failures: number; locked_until: number | null } | undefined;
+  // Expired locks reset the counter before counting the new failure.
+  const base = existing && (existing.locked_until === null || existing.locked_until <= ts) ? Number(existing.failures || 0) : 0;
+  const failures = base + 1;
+  const lockedUntil = failures >= LOGIN_MAX_FAILURES ? ts + LOGIN_LOCK_MS : null;
+  db.prepare(
+    `INSERT INTO login_attempts (email, ip, failures, locked_until, updated_at) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(email, ip) DO UPDATE SET failures = excluded.failures, locked_until = excluded.locked_until, updated_at = excluded.updated_at`,
+  ).run(e, ip, failures, lockedUntil, ts);
+  return { failures, lockedUntil };
+}
+
+export function resetLoginAttempts(email: string, ip: string): void {
+  getDb().prepare('DELETE FROM login_attempts WHERE email = ? AND ip = ?').run(email.toLowerCase(), ip);
 }
