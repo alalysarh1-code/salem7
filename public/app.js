@@ -8,28 +8,28 @@ const I18N = {
     trialHint: 'Includes a free 14-day Starter trial. No card required.',
     tagline: 'Your Business. Your Digital Workforce.',
     brandTag: 'Digital Workforce',
-    nav_dashboard: 'Dashboard', nav_crm: 'Business CRM', nav_store: 'Agent Store', nav_studio: 'Agent Studio', nav_workforce: 'Workforce', nav_automation: 'Automation', nav_connect: 'Integrations', nav_analytics: 'Analytics', nav_billing: 'Billing', nav_settings: 'Settings', nav_admin: 'Platform Admin',
+    nav_dashboard: 'Dashboard', nav_crm: 'Business CRM', nav_store: 'Agent Store', nav_studio: 'Agent Studio', nav_ai_agents: 'AI Agents', nav_workforce: 'Digital Employees', nav_automation: 'Automation', nav_connect: 'Integrations', nav_analytics: 'Analytics', nav_billing: 'Billing', nav_settings: 'Settings', nav_admin: 'Platform Admin',
     grp_overview: 'Overview', grp_products: 'Digital Workforce', grp_account: 'Account',
     add: 'Add', edit: 'Edit', delete: 'Delete', save: 'Save', cancel: 'Cancel', search: 'Search', refresh: 'Refresh', run: 'Run', activate: 'Activate', suspend: 'Suspend', test: 'Test', install: 'Install', approve: 'Approve', reject: 'Reject', pay: 'Mark paid', view: 'View', close: 'Close', send: 'Send',
     status: 'Status', actions: 'Actions', none: 'None', loading: 'Loading…', noData: 'No records yet.',
     confirmDelete: 'Delete this record permanently?',
     saved: 'Saved successfully', deleted: 'Deleted', error: 'Something went wrong',
     workspace: 'Workspace', chooseOrg: 'Select organization', newOrg: 'New organization',
-    sub_dashboard: 'Your business at a glance', sub_crm: 'Enterprise business management', sub_store: 'Ready-to-work AI digital employees', sub_studio: 'Create and configure your own AI employees', sub_workforce: 'Operational control center for your digital employees', sub_automation: 'Event, schedule and lifecycle workflows', sub_connect: 'Channels and business integrations', sub_analytics: 'Performance insights', sub_billing: 'Plans, subscriptions, invoices and usage', sub_settings: 'Organization, team and preferences', sub_admin: 'Platform operations and governance',
+    sub_dashboard: 'Your business at a glance', sub_crm: 'Enterprise business management', sub_store: 'Ready-to-work AI digital employees', sub_studio: 'Create and configure your own AI employees', sub_ai_agents: 'Internal agents that work inside your CRM data', sub_workforce: 'Independent specialists — CRM connection is optional', sub_automation: 'Event, schedule and lifecycle workflows', sub_connect: 'Channels and business integrations', sub_analytics: 'Performance insights', sub_billing: 'Plans, subscriptions, invoices and usage', sub_settings: 'Organization, team and preferences', sub_admin: 'Platform operations and governance',
   },
   ar: {
     email: 'البريد الإلكتروني', password: 'كلمة المرور', fullName: 'الاسم الكامل', orgName: 'اسم المؤسسة', signIn: 'تسجيل الدخول', createAccount: 'إنشاء حساب', signOut: 'تسجيل الخروج', forgotPassword: 'نسيت كلمة المرور؟', sendResetLink: 'إرسال رابط الاستعادة', backToSignIn: 'العودة لتسجيل الدخول', newPassword: 'كلمة المرور الجديدة', resetPassword: 'إعادة تعيين كلمة المرور', forgotHint: 'أدخل بريد حسابك وسنرسل لك رابط استعادة (صالح لساعة واحدة).', resetHint: 'اختر كلمة مرور جديدة (10 أحرف على الأقل تتضمن رقماً). سيتم إبطال كل الجلسات السابقة.',
     trialHint: 'يشمل تجربة مجانية لمدة 14 يوماً لخطة البداية. لا حاجة لبطاقة.',
     tagline: 'عملك. قوتك العاملة الرقمية.',
     brandTag: 'القوة العاملة الرقمية',
-    nav_dashboard: 'لوحة المعلومات', nav_crm: 'إدارة الأعمال CRM', nav_store: 'متجر الوكلاء', nav_studio: 'استوديو الوكلاء', nav_workforce: 'القوة العاملة', nav_automation: 'الأتمتة', nav_connect: 'التكاملات', nav_analytics: 'التحليلات', nav_billing: 'الفوترة', nav_settings: 'الإعدادات', nav_admin: 'إدارة المنصة',
+    nav_dashboard: 'لوحة المعلومات', nav_crm: 'إدارة الأعمال CRM', nav_store: 'متجر الوكلاء', nav_studio: 'استوديو الوكلاء', nav_ai_agents: 'وكلاء الذكاء الاصطناعي', nav_workforce: 'الموظفون الرقميون', nav_automation: 'الأتمتة', nav_connect: 'التكاملات', nav_analytics: 'التحليلات', nav_billing: 'الفوترة', nav_settings: 'الإعدادات', nav_admin: 'إدارة المنصة',
     grp_overview: 'نظرة عامة', grp_products: 'القوة العاملة الرقمية', grp_account: 'الحساب',
     add: 'إضافة', edit: 'تعديل', delete: 'حذف', save: 'حفظ', cancel: 'إلغاء', search: 'بحث', refresh: 'تحديث', run: 'تشغيل', activate: 'تفعيل', suspend: 'إيقاف', test: 'اختبار', install: 'تثبيت', approve: 'موافقة', reject: 'رفض', pay: 'تعليم كمدفوع', view: 'عرض', close: 'إغلاق', send: 'إرسال',
     status: 'الحالة', actions: 'إجراءات', none: '—', loading: 'جارٍ التحميل…', noData: 'لا توجد سجلات بعد.',
     confirmDelete: 'حذف هذا السجل نهائياً؟',
     saved: 'تم الحفظ بنجاح', deleted: 'تم الحذف', error: 'حدث خطأ',
     workspace: 'مساحة العمل', chooseOrg: 'اختر المؤسسة', newOrg: 'مؤسسة جديدة',
-    sub_dashboard: 'أعمالك في لمحة', sub_crm: 'إدارة أعمال احترافية', sub_store: 'موظفون رقميون جاهزون للعمل', sub_studio: 'أنشئ واعدّ موظفيك الرقميين', sub_workforce: 'مركز عمليات موظفيك الرقميين', sub_automation: 'سير عمل قائم على الأحداث والجدولة', sub_connect: 'القنوات وتكاملات الأعمال', sub_analytics: 'رؤى الأداء', sub_billing: 'الخطط والاشتراكات والفواتير والاستخدام', sub_settings: 'المؤسسة والفريق والتفضيلات', sub_admin: 'عمليات المنصة وحوكمتها',
+    sub_dashboard: 'أعمالك في لمحة', sub_crm: 'إدارة أعمال احترافية', sub_store: 'موظفون رقميون جاهزون للعمل', sub_studio: 'أنشئ واعدّ موظفيك الرقميين', sub_ai_agents: 'وكلاء داخليون يعملون داخل بيانات CRM', sub_workforce: 'متخصصون مستقلون — ربط CRM اختياري', sub_automation: 'سير عمل قائم على الأحداث والجدولة', sub_connect: 'القنوات وتكاملات الأعمال', sub_analytics: 'رؤى الأداء', sub_billing: 'الخطط والاشتراكات والفواتير والاستخدام', sub_settings: 'المؤسسة والفريق والتفضيلات', sub_admin: 'عمليات المنصة وحوكمتها',
   },
 };
 
@@ -157,6 +157,7 @@ const NAV = [
     { id: 'crm', icon: '🗂', label: 'nav_crm' },
     { id: 'store', icon: '🛒', label: 'nav_store' },
     { id: 'studio', icon: '🧑‍💻', label: 'nav_studio' },
+    { id: 'ai-agents', icon: '🤖', label: 'nav_ai_agents' },
     { id: 'workforce', icon: '🎛', label: 'nav_workforce' },
     { id: 'automation', icon: '⚙', label: 'nav_automation' },
     { id: 'connect', icon: '🔌', label: 'nav_connect' },
@@ -179,7 +180,7 @@ function renderNav() {
 }
 const TITLES = {
   dashboard: ['nav_dashboard', 'sub_dashboard'], analytics: ['nav_analytics', 'sub_analytics'], crm: ['nav_crm', 'sub_crm'],
-  store: ['nav_store', 'sub_store'], 'store-detail': ['nav_store', 'sub_store'], studio: ['nav_studio', 'sub_studio'],
+  store: ['nav_store', 'sub_store'], 'store-detail': ['nav_store', 'sub_store'], studio: ['nav_studio', 'sub_studio'], 'ai-agents': ['nav_ai_agents', 'sub_ai_agents'],
   workforce: ['nav_workforce', 'sub_workforce'], automation: ['nav_automation', 'sub_automation'],
   connect: ['nav_connect', 'sub_connect'], billing: ['nav_billing', 'sub_billing'], settings: ['nav_settings', 'sub_settings'], admin: ['nav_admin', 'sub_admin'],
 };
@@ -211,6 +212,7 @@ async function render() {
     else if (state.route === 'store') await viewStore(v);
     else if (state.route === 'store-detail') await viewStoreDetail(v);
     else if (state.route === 'studio') await viewStudio(v);
+    else if (state.route === 'ai-agents') await viewAiAgents(v);
     else if (state.route === 'workforce') await viewWorkforce(v);
     else if (state.route === 'automation') await viewAutomation(v);
     else if (state.route === 'connect') await viewConnect(v);
@@ -363,11 +365,91 @@ async function viewCrm(v) {
       <button class="btn primary" id="crmAddBtn" type="button">＋ ${esc(t('add'))}</button>
     </div>
     <div id="crmGlobalResults"></div>
+    <div id="crmCustom" class="card" style="margin-bottom:14px"><h3 style="margin-top:0">🧩 ${esc(isAr() ? 'الكائنات المخصصة وقواعد التحقق' : 'Custom Objects & Validation Rules')}</h3><p class="hint">${esc(isAr() ? 'جارٍ التحميل…' : 'Loading…')}</p></div>
     <div class="table-wrap"><table><thead><tr>${cfg.columns.map((c) => `<th>${esc(c[1])}</th>`).join('')}<th>${esc(t('actions'))}</th></tr></thead><tbody id="crmBody"></tbody></table></div>
     <div id="crmMeta" class="hint" style="margin-top:8px"></div>
     <div id="crmBoard" style="margin-top:16px"></div>
     <div id="crmPanel" style="margin-top:16px"></div>`;
   $$('[data-ent]', v).forEach((b) => b.onclick = () => { state.crmEntity = b.dataset.ent; navigate('crm'); });
+  loadCustomObjectsPanel();
+  async function loadCustomObjectsPanel() {
+    const host = $('#crmCustom'); if (!host) return;
+    let objects = [];
+    try { const d = await api('/api/crm/custom-objects'); objects = d.items || []; } catch (e) { /* panel stays quiet */ }
+    const chips = objects.map((o) => `<span class="badge" style="margin:2px">${esc(isAr() && o.label_ar ? o.label_ar : o.label)} <span class="hint">(${esc(o.slug)})</span> <button class="btn sm ghost" data-co-records="${esc(o.slug)}" type="button">${esc(isAr() ? 'السجلات' : 'Records')}</button> <button class="btn sm danger" data-co-del="${esc(o.id)}" type="button">✕</button></span>`).join(' ');
+    host.innerHTML = `<h3 style="margin-top:0">🧩 ${esc(isAr() ? 'الكائنات المخصصة وقواعد التحقق' : 'Custom Objects & Validation Rules')}</h3>
+      <div style="margin-bottom:8px">${chips || `<span class="hint">${esc(isAr() ? 'لا توجد كائنات مخصصة بعد.' : 'No custom objects yet.')}</span>`}</div>
+      <div class="row-actions">
+        <button class="btn sm primary" id="coNew" type="button">＋ ${esc(isAr() ? 'كائن جديد' : 'New object')}</button>
+        <button class="btn sm" id="coRules" type="button">${esc(isAr() ? 'قواعد التحقق' : 'Validation rules')}</button>
+      </div>`;
+    const coNew = $('#coNew'); if (coNew) coNew.onclick = () => openCustomObjectForm();
+    const coRules = $('#coRules'); if (coRules) coRules.onclick = () => openValidationRules();
+    $$('[data-co-records]', host).forEach((b) => b.onclick = () => openCustomRecords(b.dataset.coRecords));
+    $$('[data-co-del]', host).forEach((b) => b.onclick = async () => {
+      if (!confirm(t('confirmDelete'))) return;
+      await api(`/api/crm/custom-objects/${b.dataset.coDel}`, { method: 'DELETE' });
+      toast(t('deleted'), 'ok'); loadCustomObjectsPanel();
+    });
+  }
+  function openCustomObjectForm() {
+    formModal(isAr() ? 'كائن مخصص جديد' : 'New custom object', `
+      ${fld(isAr() ? 'الاسم' : 'Label', inp('label', ''))}
+      ${fld(isAr() ? 'الحقول (JSON)' : 'Fields (JSON)', `<textarea name="fields" rows="6">[{"name":"tracking_code","label":"Tracking code","type":"text","required":true},{"name":"weight_kg","label":"Weight","type":"number"},{"name":"primary_contact","label":"Customer","type":"reference","reference":"contacts"}]</textarea>`)}
+      <p class="hint">${esc(isAr() ? 'الأنواع: text, number, email, phone, select, date, boolean, reference (slug كيان CRM أو كائن مخصص).' : 'Types: text, number, email, phone, select, date, boolean, reference (a CRM entity or custom-object slug).')}</p>`,
+      async (fd) => {
+        let fields; try { fields = JSON.parse(String(fd.get('fields') || '[]')); } catch (e) { throw new Error(isAr() ? 'حقول JSON غير صالحة' : 'Invalid fields JSON'); }
+        await api('/api/crm/custom-objects', { method: 'POST', body: { label: String(fd.get('label') || ''), fields } });
+        toast(t('saved'), 'ok'); loadCustomObjectsPanel();
+      });
+  }
+  async function openCustomRecords(slug) {
+    const d = await api(`/api/crm/custom-objects/${encodeURIComponent(slug)}/records`);
+    const obj = d.object || {};
+    const fields = obj.fields || [];
+    const rows = (d.items || []).map((r) => `<div style="border-bottom:1px solid var(--border,#e5e7eb);padding:6px 0"><span class="mono hint">${esc(String(r.id).slice(0, 10))}…</span> ${esc(JSON.stringify(r.data || {}))}</div>`).join('') || `<p class="hint">${esc(isAr() ? 'لا سجلات بعد.' : 'No records yet.')}</p>`;
+    const formFields = fields.map((f) => fld(f.label || f.name, `<input name="f_${esc(f.name)}" ${f.required ? 'required' : ''} ${f.type === 'number' ? 'type="number" step="any"' : f.type === 'email' ? 'type="email"' : f.type === 'phone' ? 'type="tel"' : f.type === 'date' ? 'type="date"' : f.type === 'boolean' ? 'type="checkbox"' : ''}>`)).join('');
+    formFields && openModal(`<h3>${esc(obj.label || slug)} (${esc(String((d.items || []).length))})</h3>${rows}
+      <div class="modal-foot"><button class="btn primary" id="coAddRec" type="button">${esc(isAr() ? 'إضافة سجل' : 'Add record')}</button><button class="btn" id="mClose">${esc(t('close'))}</button></div>`);
+    if (!formFields) { openModal(`<h3>${esc(obj.label || slug)}</h3>${rows}<div class="modal-foot"><button class="btn" id="mClose">${esc(t('close'))}</button></div>`); }
+    const mc = $('#mClose'); if (mc) mc.onclick = closeModal;
+    const add = $('#coAddRec'); if (add) add.onclick = () => {
+      formModal(isAr() ? 'سجل جديد' : 'New record', formFields, async (fd) => {
+        const data = {};
+        for (const f of fields) {
+          let val = fd.get('f_' + f.name);
+          if (val === null || val === '') continue;
+          if (f.type === 'number') val = Number(val);
+          if (f.type === 'boolean') val = val === 'on';
+          data[f.name] = val;
+        }
+        await api(`/api/crm/custom-objects/${encodeURIComponent(slug)}/records`, { method: 'POST', body: { data } });
+        toast(t('saved'), 'ok'); closeModal(); openCustomRecords(slug);
+      });
+    };
+  }
+  function openValidationRules() {
+    const renderRules = async () => {
+      const d = await api('/api/crm/validation-rules');
+      const items = (d.items || []).map((r) => `<div style="border-bottom:1px solid var(--border,#e5e7eb);padding:6px 0"><span class="mono">${esc(r.entity)}.${esc(r.field)}</span> → <strong>${esc(r.rule)}</strong> ${r.param ? `<span class="hint">${esc(String(r.param))}</span>` : ''} <button class="btn sm danger" data-rule-del="${esc(r.id)}" type="button">✕</button></div>`).join('') || `<p class="hint">${esc(isAr() ? 'لا قواعد بعد.' : 'No rules yet.')}</p>`;
+      openModal(`<h3>${esc(isAr() ? 'قواعد التحقق' : 'Validation rules')}</h3>${items}
+        <div class="modal-foot"><button class="btn primary" id="vrAdd" type="button">${esc(isAr() ? 'قاعدة جديدة' : 'New rule')}</button><button class="btn" id="mClose">${esc(t('close'))}</button></div>`);
+      $('#mClose').onclick = closeModal;
+      $$('[data-rule-del]').forEach((b) => b.onclick = async () => { await api(`/api/crm/validation-rules/${b.dataset.ruleDel}`, { method: 'DELETE' }); renderRules(); });
+      const add = $('#vrAdd'); if (add) add.onclick = () => {
+        formModal(isAr() ? 'قاعدة تحقق جديدة' : 'New validation rule', `
+          ${fld(isAr() ? 'الكيان' : 'Entity', sel('entity', ['contacts', 'leads', 'opportunities', 'tickets', 'companies', 'tasks'].map((x) => ({ v: x, l: x })), 'contacts'))}
+          ${fld(isAr() ? 'الحقل' : 'Field', inp('field', 'email'))}
+          ${fld(isAr() ? 'القاعدة' : 'Rule', sel('rule', ['required', 'email', 'phone', 'min_length', 'max_length', 'min', 'max', 'pattern', 'enum'].map((x) => ({ v: x, l: x })), 'email'))}
+          ${fld(isAr() ? 'المعامل (اختياري)' : 'Param (optional)', inp('param', ''))}`,
+          async (fd) => {
+            await api('/api/crm/validation-rules', { method: 'POST', body: { entity: fd.get('entity'), field: fd.get('field'), rule: fd.get('rule'), param: fd.get('param') || undefined } });
+            toast(t('saved'), 'ok'); renderRules();
+          });
+      };
+    };
+    renderRules();
+  }
   let itemsCache = [];
   async function load(q) {
     const params = new URLSearchParams({ limit: '100', sort: state.crmSort, dir: state.crmDir });
@@ -595,6 +677,8 @@ async function viewStoreDetail(v) {
       <div style="display:flex;gap:10px;margin-top:18px;flex-wrap:wrap;align-items:end">
         <label style="margin:0;flex:1;min-width:200px"><span>${esc(isAr() ? 'اسم النسخة في مؤسستك' : 'Instance name in your workspace')}</span><input id="instName" value="${esc(bi(tpl.name, tpl.name_ar))}" /></label>
         <label style="margin:0"><span>${esc(isAr() ? 'الميزانية الشهرية' : 'Monthly budget ($)')}</span><input id="instBudget" type="number" min="0" value="0" style="width:140px" /></label>
+        <label style="margin:0"><span>${esc(isAr() ? 'النوع' : 'Type')}</span><select id="instKind" style="width:200px"><option value="digital_employee">${esc(isAr() ? 'موظف رقمي' : 'Digital Employee')}</option><option value="ai_agent">${esc(isAr() ? 'وكيل ذكاء اصطناعي (CRM)' : 'AI Agent (CRM)')}</option></select></label>
+        <label style="display:flex;gap:8px;align-items:center;margin:0"><input type="checkbox" id="instCrm" checked style="width:auto"><span style="margin:0">${esc(isAr() ? 'ربط بـ ENJAZ CRM' : 'Connect to ENJAZ CRM')}</span></label>
         <button class="btn primary" id="installBtn" type="button">＋ ${esc(t('install'))}</button>
       </div>
       <p class="hint">${esc(isAr() ? 'بعد التثبيت افتح «القوة العاملة» لضبط المعرفة وتفعيل الموظف.' : 'After installing, open Workforce to add knowledge and activate the employee.')}</p>
@@ -610,9 +694,11 @@ async function viewStoreDetail(v) {
   $('#backStore').onclick = () => navigate('store');
   $('#installBtn').onclick = async () => {
     try {
-      const r = await api(`/api/store/templates/${encodeURIComponent(slug)}/install`, { method: 'POST', body: { name: $('#instName').value, monthly_budget: Number($('#instBudget').value || 0) } });
+      const kind = $('#instKind') ? $('#instKind').value : 'digital_employee';
+      const r = await api(`/api/store/templates/${encodeURIComponent(slug)}/install`, { method: 'POST', body: { name: $('#instName').value, monthly_budget: Number($('#instBudget').value || 0), kind, crm_connected: kind === 'ai_agent' ? 1 : ($('#instCrm') && $('#instCrm').checked ? 1 : 0) } });
       toast(isAr() ? 'تم تثبيت الموظف الرقمي بنجاح' : 'Digital employee installed', 'ok');
-      state.route = 'workforce'; navigate('workforce');
+      const dest = r.agent && r.agent.kind === 'ai_agent' ? 'ai-agents' : 'workforce';
+      state.route = dest; navigate(dest);
     } catch (e) { toast(e.message, 'err'); }
   };
   $('#revBtn').onclick = async () => {
@@ -673,7 +759,7 @@ function wireTestChat(prefix, mode) {
 async function viewStudio(v) {
   const [agents, toolsD] = await Promise.all([loadAgents(), api('/api/workforce/tools')]);
   const tools = toolsD.items || [];
-  const rows = agents.map((a) => `<tr><td><strong>${esc(a.name)}</strong><div class="hint">${esc(a.template_slug || (isAr() ? 'مخصص' : 'Custom'))}</div></td><td>${badge(a.status)}</td><td>${esc(((a.tool_overrides || []).length) || '—')}</td><td>${esc(a.used_budget || 0)}</td>
+  const rows = agents.map((a) => `<tr><td><strong>${esc(a.name)}</strong><div class="hint">${esc(a.template_slug || (isAr() ? 'مخصص' : 'Custom'))}</div></td><td>${badge(a.status)} <span class="badge">${esc(a.kind === 'ai_agent' ? (isAr() ? 'وكيل CRM' : 'AI Agent') : (isAr() ? 'موظف رقمي' : 'Digital Employee'))}</span> ${a.kind === 'ai_agent' || a.crm_connected === 0 ? '' : `<span class="badge">${esc(isAr() ? 'CRM متصل' : 'CRM connected')}</span>`} ${a.crm_connected === 0 ? `<span class="badge">${esc(isAr() ? 'مستقل — بدون CRM' : 'Independent — no CRM')}</span>` : ''}</td><td>${esc(((a.tool_overrides || []).length) || '—')}</td><td>${esc(a.used_budget || 0)}</td>
     <td><div class="row-actions"><button class="btn sm" data-cfg="${a.id}">${esc(isAr() ? 'إعداد' : 'Configure')}</button><button class="btn sm ghost" data-kb="${a.id}">${isAr() ? 'معرفة' : 'Knowledge'}</button></div></td></tr>`).join('');
   v.innerHTML = `
     <div class="grid cols-2">
@@ -686,6 +772,11 @@ async function viewStudio(v) {
           <label><span>${esc(isAr() ? 'النموذج' : 'Model')}</span><input id="stModel" placeholder="gpt-4o-mini"></label>
         </div>
         <label><span>${esc(isAr() ? 'سياسة الموافقات' : 'Approval policy')}</span><select id="stPolicy"><option value="sensitive">${esc(isAr() ? 'موافقة بشرية للإجراءات الحساسة' : 'Human approval for sensitive actions')}</option><option value="auto">${esc(isAr() ? 'تنفيذ تلقائي (موثوق)' : 'Auto-execute (trusted)')}</option></select></label>
+        <div class="grid cols-2">
+          <label><span>${esc(isAr() ? 'نوع الموظف' : 'Employee type')}</span><select id="stKind"><option value="digital_employee">${esc(isAr() ? 'موظف رقمي (مستقل)' : 'Digital Employee (independent)')}</option><option value="ai_agent">${esc(isAr() ? 'وكيل ذكاء اصطناعي داخلي (CRM)' : 'AI Agent (inside CRM)')}</option></select></label>
+          <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="stCrm" checked style="width:auto"><span style="margin:0">${esc(isAr() ? 'متصل بـ ENJAZ CRM' : 'Connected to ENJAZ CRM')}</span></label>
+        </div>
+        <p class="hint">${esc(isAr() ? 'الموظف الرقمي غير المتصل يعمل باستقلالية تامة دون أي وصول لـ CRM. الوكلاء الداخليون يعملون داخل بيانات CRM دائماً.' : 'An unconnected digital employee works fully independently with no CRM access. Internal AI agents always work inside CRM data.')}</p>
         <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="stMemory" checked style="width:auto"><span style="margin:0">${esc(isAr() ? 'تفعيل ذاكرة المحادثة' : 'Enable conversation memory')}</span></label>
         <p class="hint" style="margin-top:8px">${esc(isAr() ? 'الصلاحيات والأدوات المفعّلة' : 'Enabled permissions & tools')}</p>
         <div class="grid cols-2" style="max-height:190px;overflow:auto">
@@ -707,7 +798,7 @@ async function viewStudio(v) {
     const autoApproveTools = $('#stPolicy').value === 'auto' ? tools.filter((x) => x.sensitive && checkedNames.has(x.name)).map((x) => x.name) : [];
     try {
       await api('/api/workforce/agents', { method: 'POST', body: {
-        name,
+        name, kind: $('#stKind').value, crm_connected: $('#stKind').value === 'ai_agent' ? 1 : ($('#stCrm').checked ? 1 : 0),
         config: {
           instructions: $('#stInstr').value, channels: ['web_chat', 'test'], language: state.locale,
           ai_provider: $('#stProvider').value, ai_model: $('#stModel').value.trim() || undefined,
@@ -779,6 +870,98 @@ function openKnowledge(agentId) {
         await api('/api/workforce/knowledge', { method: 'POST', body: { agent_id: agentId, name: fd.get('name'), type: fd.get('type'), content: text } });
       }
       toast(t('saved'), 'ok');
+    });
+}
+
+
+/* =============== AI Agents (internal, CRM-operating) =============== */
+async function viewAiAgents(v) {
+  const [agentsD, templatesD] = await Promise.all([
+    api('/api/workforce/agents?kind=ai_agent'),
+    api('/api/store/templates').catch(() => ({ items: [] })),
+  ]);
+  const agents = agentsD.items || [];
+  const templates = templatesD.items || [];
+  const rows = agents.map((a) => `<tr><td><strong>${esc(a.name)}</strong><div class="hint">${esc(a.template_slug || '')}</div></td>
+    <td>${badge(a.status)}</td><td class="mono">${esc(a.version || 'v1')}</td>
+    <td><div class="row-actions">
+      <button class="btn sm primary" data-task="${a.id}">${esc(isAr() ? 'تشغيل مهمة' : 'Run task')}</button>
+      <button class="btn sm" data-eval="${a.id}">${esc(isAr() ? 'تقييم' : 'Evaluate')}</button>
+      <button class="btn sm ghost" data-vers="${a.id}">${esc(isAr() ? 'الإصدارات' : 'Versions')}</button>
+      ${a.status === 'activated'
+        ? `<button class="btn sm ghost" data-pause="${a.id}">${esc(isAr() ? 'إيقاف مؤقت' : 'Pause')}</button>`
+        : `<button class="btn sm ghost" data-act="${a.id}">${esc(isAr() ? 'تفعيل' : 'Activate')}</button>`}
+    </div></td></tr>`).join('');
+  v.innerHTML = `
+    <div class="card" style="margin-bottom:16px"><h3>🤖 ${esc(isAr() ? 'وكلاء ذكاء اصطناعي داخليون' : 'Internal AI Agents')}</h3>
+      <p class="hint">${esc(isAr()
+        ? 'يعمل هؤلاء الوكلاء داخل بيانات CRM الخاصة بك: يحلّلون خط المبيعات، ينشئون مهام متابعة، ويحدّثون الفرص — بصلاحيات الأدوات وموافقات بشرية للإجراءات الحساسة، مع أثر تنفيذ كامل. لا يُبلَّغ عن اكتمال أي عملية إلا بعد نجاحها فعلياً.'
+        : 'These agents operate inside your CRM data: they analyze the pipeline, create follow-up tasks and update opportunities — under tool permissions and human approvals for sensitive actions, with a full execution trace. No operation is reported complete unless it actually succeeded.')}</p>
+    </div>
+    <div class="grid cols-2">
+      <div class="card"><h3>${esc(isAr() ? 'إنشاء وكيل داخلي' : 'Create internal agent')}</h3>
+        <label><span>${esc(isAr() ? 'الاسم' : 'Name')}</span><input id="aaName" placeholder="${esc(isAr() ? 'محلّل خط المبيعات' : 'Pipeline Analyst')}"></label>
+        <label><span>${esc(isAr() ? 'القالب (اختياري)' : 'Template (optional)')}</span><select id="aaTemplate"><option value="">${esc(isAr() ? 'بدون قالب' : 'No template')}</option>${templates.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select></label>
+        <label><span>${esc(isAr() ? 'التعليمات' : 'Instructions')}</span><textarea id="aaInstr"></textarea></label>
+        <label><span>${esc(isAr() ? 'الصلاحيات (كل سطر صلاحية)' : 'Permissions (one per line)')}</span><textarea id="aaPerms" rows="3">crm:read
+report:generate
+knowledge:read</textarea></label>
+        <button class="btn primary" id="aaCreate" type="button">＋ ${esc(isAr() ? 'إنشاء الوكيل' : 'Create agent')}</button>
+        <p class="hint" style="margin-top:8px">${esc(isAr() ? 'فعّله بعد الإنشاء لتشغيل المهام الداخلية.' : 'Activate it after creation to run internal tasks.')}</p>
+      </div>
+      <div>
+        <h3 class="section-title" style="margin-top:0">${esc(isAr() ? 'الوكلاء الداخليون' : 'Internal agents')}</h3>
+        <div class="table-wrap"><table><thead><tr><th>${esc(isAr() ? 'الوكيل' : 'Agent')}</th><th>${esc(t('status'))}</th><th>${esc(isAr() ? 'الإصدار' : 'Version')}</th><th>${esc(t('actions'))}</th></tr></thead><tbody>${rows || emptyRow(4)}</tbody></table></div>
+      </div>
+    </div>`;
+  $('#aaCreate').onclick = async () => {
+    const name = $('#aaName').value.trim();
+    if (!name) return toast(isAr() ? 'أدخل اسم الوكيل' : 'Enter an agent name', 'err');
+    try {
+      const body = {
+        name, kind: 'ai_agent', crm_connected: 1,
+        config: { instructions: $('#aaInstr').value, channels: ['internal'], language: state.locale },
+        permissions: $('#aaPerms').value.split('\n').map((x) => x.trim()).filter(Boolean),
+      };
+      const tpl = $('#aaTemplate').value;
+      if (tpl) body.template_id = tpl;
+      await api('/api/workforce/agents', { method: 'POST', body });
+      toast(isAr() ? 'تم إنشاء الوكيل' : 'Agent created', 'ok'); render();
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  $$('[data-act]', v).forEach((b) => b.onclick = async () => { await api(`/api/workforce/agents/${b.dataset.act}/activate`, { method: 'POST', body: {} }); toast(t('saved'), 'ok'); render(); });
+  $$('[data-pause]', v).forEach((b) => b.onclick = async () => { await api(`/api/workforce/agents/${b.dataset.pause}/pause`, { method: 'POST', body: {} }); toast(t('saved'), 'ok'); render(); });
+  $$('[data-task]', v).forEach((b) => b.onclick = () => openAgentTask(b.dataset.task));
+  $$('[data-eval]', v).forEach((b) => b.onclick = () => openAgentEval(b.dataset.eval));
+  $$('[data-vers]', v).forEach((b) => b.onclick = async () => {
+    const d = await api(`/api/workforce/agents/${b.dataset.vers}/versions`);
+    const items = (d.items || []).map((x) => `<div style="border-bottom:1px solid var(--border,#e5e7eb);padding:6px 0"><strong>${esc(x.version)}</strong> <span class="hint">${esc(fmtDate(x.created_at))}</span></div>`).join('') || `<p class="hint">${esc(isAr() ? 'لا توجد إصدارات محفوظة بعد — بدّل إعدادات الوكيل لحفظ إصدار.' : 'No snapshots yet — change the agent config to save a version.')}</p>`;
+    openModal(`<h3>${esc(isAr() ? 'إصدارات الوكيل' : 'Agent versions')} — ${esc(d.current_version || '')}</h3>${items}<div class="modal-foot"><button class="btn" id="mClose">${esc(t('close'))}</button></div>`);
+    $('#mClose').onclick = closeModal;
+  });
+}
+function openAgentTask(agentId) {
+  formModal(isAr() ? 'تشغيل مهمة داخلية' : 'Run internal task', `
+    ${fld(isAr() ? 'الهدف' : 'Objective', `<textarea name="objective">${esc(isAr() ? 'حلل خط المبيعات وأنشئ مهام متابعة للصفقات المعرّضة للخطر' : 'Analyze the sales pipeline and create follow-up tasks for at-risk deals')}</textarea>`)}
+    <p class="hint">${esc(isAr() ? 'مثال مدعوم: تحليل خط المبيعات + مهام متابعة للصفقات المتعثرة. الإجراءات الحساسة قد تنتظر موافقتك.' : 'Supported example: pipeline analysis + follow-up tasks for at-risk deals. Sensitive actions may wait for your approval.')}</p>`,
+    async (fd) => {
+      const r = await api(`/api/workforce/agents/${agentId}/task`, { method: 'POST', body: { objective: String(fd.get('objective') || '') } }).catch((e) => ({ status: 'error', summary: e.message, steps: [] }));
+      const steps = (r.steps || []).map((x) => `<div>${x.ok ? '✓' : '✗'} <span class="mono">${esc(x.tool)}</span> ${x.pendingApproval ? '<span class="badge">pending approval</span>' : ''} ${x.error ? `<span class="hint">${esc(x.error)}</span>` : ''}</div>`).join('');
+      openModal(`<h3>${esc(isAr() ? 'نتيجة المهمة' : 'Task result')} — ${esc(r.status || '')}</h3><p>${esc(r.summary || '')}</p>${steps}<div class="modal-foot"><button class="btn" id="mClose">${esc(t('close'))}</button></div>`);
+      $('#mClose').onclick = closeModal;
+      render();
+    });
+}
+function openAgentEval(agentId) {
+  formModal(isAr() ? 'تقييم الوكيل' : 'Evaluate agent', `
+    ${fld(isAr() ? 'حالات الاختبار (JSON)' : 'Test cases (JSON)', `<textarea name="cases" rows="6">[{"input": "The service is broken and I need help", "expect_intent": "support_issue"}]</textarea>`)}
+    <p class="hint">${esc(isAr() ? 'كل حالة: نص + نية متوقعة و/أو أداة متوقعة. التشغيل لا يرسل أي شيء للعملاء.' : 'Each case: text + expected intent and/or tool. Runs send nothing to customers.')}</p>`,
+    async (fd) => {
+      let cases; try { cases = JSON.parse(String(fd.get('cases') || '[]')); } catch (e) { throw new Error(isAr() ? 'JSON غير صالح' : 'Invalid JSON'); }
+      const r = await api(`/api/workforce/agents/${agentId}/evaluate`, { method: 'POST', body: { cases } });
+      const rows = (r.results || []).map((x) => `<div>${x.pass ? '✓' : '✗'} <strong>${esc(x.intent)}</strong> <span class="hint">${esc(x.detail || '')}</span></div>`).join('');
+      openModal(`<h3>${esc(isAr() ? 'نتائج التقييم' : 'Evaluation results')} — ${esc(String(r.passed))}/${esc(String(r.total))}</h3>${rows}<div class="modal-foot"><button class="btn" id="mClose">${esc(t('close'))}</button></div>`);
+      $('#mClose').onclick = closeModal;
     });
 }
 
@@ -892,6 +1075,17 @@ const WF_PRESETS = {
     steps: [
       { type: 'create_task', title: 'Triage new support case', message: 'Review the new ticket, assign an owner and reply to the customer.' },
     ] },
+  approval: { name_en: 'Lead with human approval', name_ar: 'عميل محتمل بموافقة بشرية', trigger: { type: 'manual' },
+    steps: [
+      { type: 'create_lead', title: 'Capture lead', source: 'approval-flow' },
+      { type: 'request_approval', title: 'Approve follow-up', message: 'Approve creating the follow-up task?' },
+      { type: 'create_task', title: 'Follow up the approved lead', priority: 'high' },
+    ] },
+  message: { name_en: 'Customer message follow-up', name_ar: 'متابعة رسالة عميل', trigger: { type: 'event', event: 'message.received' },
+    steps: [
+      { type: 'create_task', title: 'Review customer conversation', priority: 'normal' },
+      { type: 'notify', title: 'New customer message handled', message: 'A digital employee handled a customer message.' },
+    ] },
   delegate: { name_en: 'AI-assisted welcome', name_ar: 'ترحيب بمساعدة الذكاء الاصطناعي', trigger: { type: 'event', event: 'lead.created' },
     steps: [
       { type: 'delegate_agent', agent_id: '', message: 'A new customer inquiry arrived. Greet them, understand their need and help or book a follow-up.' },
@@ -910,13 +1104,29 @@ async function viewAutomation(v) {
         <label><span>${esc(isAr() ? 'المحفّز' : 'Trigger')}</span><select id="wfTriggerType">
           <option value="event">${esc(isAr() ? 'حدث CRM (lead.created / ticket.created…)' : 'CRM event (lead.created / ticket.created…)')}</option>
           <option value="manual">${esc(isAr() ? 'يدوي (زر التشغيل)' : 'Manual (Run button)')}</option>
-          <option value="schedule">${esc(isAr() ? 'مجدول' : 'Scheduled')}</option></select></label>
-        <label><span>${esc(isAr() ? 'اسم الحدث / الدقائق للجدولة' : 'Event name / minutes for schedule')}</span><input id="wfEvent" value="lead.created"></label>
+          <option value="schedule">${esc(isAr() ? 'مجدول' : 'Scheduled')}</option>
+          <option value="webhook">${esc(isAr() ? 'Webhook خارجي (موقّع HMAC)' : 'External webhook (HMAC-signed)')}</option></select></label>
+        <label><span>${esc(isAr() ? 'اسم الحدث / الدقائق للجدولة / سر الـ Webhook' : 'Event name / schedule minutes / webhook secret')}</span><input id="wfEvent" value="lead.created"></label>
+        <p class="hint">${esc(isAr() ? 'للمحفّز الخارجي استخدم: POST /api/automation/webhook/{workflowId} مع ترويسات x-enjaz-signature (HMAC-SHA256 للسر أعلاه) و x-enjaz-timestamp و x-enjaz-delivery-id (اختياري، لمنع التكرار).' : 'For the webhook trigger use POST /api/automation/webhook/{workflowId} with headers x-enjaz-signature (HMAC-SHA256 of the secret above), x-enjaz-timestamp and x-enjaz-delivery-id (optional, prevents duplicates).')}</p>
+        <label><span>${esc(isAr() ? 'لوحة العقد — انقر لإضافة خطوة' : 'Node palette — click to add a step')}</span>
+          <div class="tag-row">
+            <button class="btn sm" data-node="create_task" type="button">${esc(isAr() ? 'مهمة' : 'Create task')}</button>
+            <button class="btn sm" data-node="create_lead" type="button">${esc(isAr() ? 'عميل محتمل' : 'Create lead')}</button>
+            <button class="btn sm" data-node="delegate_agent" type="button">${esc(isAr() ? 'تفويض لموظف' : 'Delegate')}</button>
+            <button class="btn sm" data-node="condition" type="button">${esc(isAr() ? 'شرط' : 'Condition')}</button>
+            <button class="btn sm" data-node="request_approval" type="button">${esc(isAr() ? 'موافقة بشرية' : 'Human approval')}</button>
+            <button class="btn sm" data-node="notify" type="button">${esc(isAr() ? 'إشعار' : 'Notify')}</button>
+            <button class="btn sm" data-node="update_record" type="button">${esc(isAr() ? 'تحديث سجل' : 'Update record')}</button>
+            <button class="btn sm" data-node="send_webhook" type="button">${esc(isAr() ? 'إرسال لقناة' : 'Send via channel')}</button>
+            <button class="btn sm" data-node="delay" type="button">${esc(isAr() ? 'تأخير' : 'Delay')}</button>
+          </div></label>
         <label><span>${esc(isAr() ? 'الخطوات (JSON)' : 'Steps (JSON)')}</span><textarea id="wfSteps" rows="7">[]</textarea></label>
         <div class="tag-row" style="margin-bottom:12px">
           <button class="btn sm" data-preset="lead" type="button">${esc(isAr() ? 'قالب: متابعة عميل' : 'Preset: lead follow-up')}</button>
           <button class="btn sm" data-preset="ticket" type="button">${esc(isAr() ? 'قالب: فرز دعم' : 'Preset: ticket triage')}</button>
           <button class="btn sm" data-preset="delegate" type="button">${esc(isAr() ? 'قالب: إسناد لموظف رقمي' : 'Preset: delegate to AI employee')}</button>
+          <button class="btn sm" data-preset="approval" type="button">${esc(isAr() ? 'قالب: موافقة بشرية' : 'Preset: human approval')}</button>
+          <button class="btn sm" data-preset="message" type="button">${esc(isAr() ? 'قالب: رسالة عميل' : 'Preset: customer message')}</button>
         </div>
         <p class="hint">${esc(isAr() ? 'الموظفون الرقميون المتاحون للإسناد: ' : 'AI employees available for delegation: ')}${agents.map((a) => `<span class="mono">${esc(a.id)}</span> (${esc(a.name)})`).join('، ') || '—'}</p>
         <button class="btn primary" id="wfCreate" type="button">＋ ${esc(isAr() ? 'إنشاء سير العمل' : 'Create workflow')}</button>
@@ -932,8 +1142,25 @@ async function viewAutomation(v) {
     const p = WF_PRESETS[b.dataset.preset];
     $('#wfName').value = isAr() ? p.name_ar : p.name_en;
     $('#wfTriggerType').value = p.trigger.type === 'event' ? 'event' : p.trigger.type;
-    $('#wfEvent').value = p.trigger.event || '';
+    $('#wfEvent').value = p.trigger.event || p.trigger.webhook_secret || '';
     $('#wfSteps').value = JSON.stringify(p.steps, null, 2);
+  });
+  const NODE_TEMPLATES = {
+    create_task: { type: 'create_task', title: 'Follow up', priority: 'normal' },
+    create_lead: { type: 'create_lead', title: 'New lead', source: 'automation' },
+    delegate_agent: { type: 'delegate_agent', agent_id: '', message: 'Handle this inquiry.' },
+    condition: { type: 'condition', title: 'Intent is support', check: { intent: 'support_issue' } },
+    request_approval: { type: 'request_approval', title: 'Approval needed', message: 'A human decision is required to continue.' },
+    notify: { type: 'notify', title: 'Notification', message: 'Workflow event occurred.' },
+    update_record: { type: 'update_record', title: 'Update lead', entity: 'leads', match: { status: 'new' }, patch: { status: 'working' } },
+    send_webhook: { type: 'send_webhook', title: 'Send to channel', integration_id: '', text: 'Hello from ENJAZ Automation' },
+    delay: { type: 'delay', title: 'Wait 5 minutes', ms: 300000 },
+  };
+  $$('[data-node]', v).forEach((b) => b.onclick = () => {
+    let arr = []; try { arr = JSON.parse($('#wfSteps').value || '[]'); } catch (e) { arr = []; }
+    if (!Array.isArray(arr)) arr = [];
+    arr.push({ ...NODE_TEMPLATES[b.dataset.node] });
+    $('#wfSteps').value = JSON.stringify(arr, null, 2);
   });
   $('#wfCreate').onclick = async () => {
     const name = $('#wfName').value.trim();
@@ -941,7 +1168,7 @@ async function viewAutomation(v) {
     let steps; try { steps = JSON.parse($('#wfSteps').value || '[]'); } catch (e) { return toast(isAr() ? 'خطوات JSON غير صالحة' : 'Invalid steps JSON', 'err'); }
     const tt = $('#wfTriggerType').value;
     const ev = $('#wfEvent').value.trim();
-    const trigger = tt === 'schedule' ? { type: 'schedule', everyMinutes: Math.max(parseInt(ev, 10) || 60, 1) } : tt === 'manual' ? { type: 'manual' } : { type: 'event', event: ev || 'lead.created' };
+    const trigger = tt === 'schedule' ? { type: 'schedule', everyMinutes: Math.max(parseInt(ev, 10) || 60, 1) } : tt === 'manual' ? { type: 'manual' } : tt === 'webhook' ? { type: 'webhook', webhook_secret: ev || 'change-me' } : { type: 'event', event: ev || 'lead.created' };
     try {
       await api('/api/automation/workflows', { method: 'POST', body: { name, description: $('#wfDesc').value, trigger, steps, status: 'active' } });
       toast(t('saved'), 'ok'); render();

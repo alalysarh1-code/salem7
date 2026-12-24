@@ -5,33 +5,34 @@ what was raised to a world-class bar in the current release, and what the
 remaining tiers look like on the way to Salesforce-class parity. Nothing is
 marketed as "live" until real credentials exist and a real call succeeds.
 
-## Where we are (verified, schema v4)
+## Where we are (verified, schema v5)
 
 | Product | State today |
 | --- | --- |
-| AI employees (store + studio) | 17 sector templates, per-employee instructions/policies/tools, bilingual rules engine + optional OpenAI-compatible polish, human approval gate, memory |
+| ENJAZ AI Agents | Internal CRM-operating agents (`kind=ai_agent`): grounded objective tasks (pipeline analysis → follow-up tasks, opportunity updates) through the permission-gated tool registry, per-agent evaluation endpoint, configuration version snapshots (`vN`), full execution traces |
+| ENJAZ Digital Employees | Independent specialists (`kind=digital_employee`): 17 sector templates; verified to run **without** ENJAZ CRM (CRM tools hard-blocked when `crm_connected=0`) and to execute real CRM writes when connected; bilingual rules engine + optional OpenAI-compatible polish, human approval gate, memory |
 | Knowledge | Tenant-isolated sources, scored keyword search **and** embedding-based semantic search (OpenAI-compatible), best-effort indexing on write |
-| CRM | Contacts/companies/leads/opportunities/tasks/tickets/products/quotations/campaigns/pipelines, custom fields, import/export, global search, audit |
+| ENJAZ CRM | Contacts/companies/leads/opportunities/tasks/tickets/products/quotations/campaigns/pipelines, custom fields, import/export, global search, audit, **tenant custom objects** (typed fields incl. references, validated CRUD) and **tenant validation rules** enforced on writes, per-record related-records view |
 | Sales execution | Lead scoring + grades (A–D), round-robin ownership by load, Kanban pipeline board, weighted forecast by owner/category, grouped reports |
 | Campaigns | Budgets/expected revenue/actual cost, member management with statuses, conversion stats |
 | Activities | Per-record timeline (call/email/meeting/note/task) with due dates and completion |
 | Data hygiene | Duplicate detection by email/phone, transactional contact merge with reference re-pointing |
 | Service | Tickets with priority-based SLAs (urgent 1h / high 4h / normal 24h / low 72h) and breach notifications |
 | Workforce inbox | Omnichannel threads with status workflow, priority, member assignment, internal notes, approvals with expiry |
-| Automation | Event + schedule triggers, conditions, retries, timeouts, cooperative cancel, dedupe; actions: create task/lead, update any CRM record, delegate to employee, send via any connected channel, notify, delay |
+| ENJAZ Automation | Event (incl. `message.received` from employee conversations) + schedule + manual + **HMAC-signed external webhook** triggers with replay/idempotency keys; conditions with branching, retries, timeouts, cooperative cancel; actions: create task/lead, update any CRM record, delegate, send via channel, `call_api` (SSRF-guarded), **`request_approval` (run pauses, resumes/rejects on human decision)**, delay; workflow version snapshots |
 | Connect | Real adapters: WhatsApp Cloud, Telegram, Messenger, Instagram, Slack (Bot API + signed Events webhook), SMTP email, HMAC-signed generic webhooks (SSRF-guarded), web chat/test |
 | Platform | Multi-tenant isolation, RBAC, org API tokens with read/write scopes, platform admin, audit + security events, bilingual EN/AR UI (RTL/LTR) |
 | Billing | Plans with enforced limits (employees, executions, channels, seats), subscriptions, invoices, manual marking, real Stripe Checkout + signed webhooks |
 | Security | JWT + token-version revocation, lockout, hashed single-use password resets, CSRF/SSRF guards, production config refusal on weak settings |
-| Persistence | SQLite runtime (WAL, schema v4 migrations), PostgreSQL migrations 001–004 verified on PGlite (44 tables) — staged cutover, runtime still SQLite |
+| Persistence | SQLite runtime (WAL, schema v5 migrations) for dev/tests; with `DATABASE_URL` set the server applies PostgreSQL migrations 001–004 (49 tables, PGlite-verified) and serves from PostgreSQL via a `pg`-pool runtime facade |
 
 ## Tier 2 — next (each is a focused release, in priority order)
 
-1. **PostgreSQL runtime cutover** — move repositories behind a driver-agnostic
+1. ~~**PostgreSQL runtime cutover**~~ — DONE (v5): `DATABASE_URL` boots the server in PostgreSQL runtime mode — move repositories behind a driver-agnostic
    layer; the verified migrations make this mechanical, not speculative.
-2. **Custom objects & apps** — tenant-defined objects with generated CRUD,
+2. ~~**Custom objects & apps**~~ — DONE (v5): tenant objects with typed fields/references/validated CRUD; layouts/apps remain Tier 2 — tenant-defined objects with generated CRUD,
    layouts and permissions (Salesforce's core extensibility promise).
-3. **Visual automation builder + richer trigger/action library** — drag-drop
+3. ~~**Visual automation builder + richer trigger/action library**~~ — DONE (v5): node palette builder, approval/webhook/call_api steps (free-form drag canvas remains a later polish) — drag-drop
    flows, wait steps, loops, external API actions.
 4. **Email sequences & templates** — multi-step cadences tied to campaigns,
    send-time optimization, bounce handling.
