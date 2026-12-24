@@ -10,9 +10,10 @@ ENJAZ Connect is the centralized integrations layer. Every tenant connects chann
 | Test adapter | **Fully working** — in-process delivery for trials | None |
 | Web live chat | **Working** via test transport | None |
 | Telegram | **Real Bot API adapter** (send + webhook receive + optional secret-header verification) | Bot token + webhook registration (below) |
-| Facebook Messenger / Instagram | Architecture ready (Meta webhook patterns shared) | Meta app review + page tokens |
+| Facebook Messenger / Instagram | **Real Meta Send API adapter** (send + webhook receive + verification) | Page access token (per-integration or `META_PAGE_ACCESS_TOKEN`) + webhook registration |
+| Generic outbound webhook | **Real signed webhook POST** (HMAC-SHA256, SSRF-guarded URL) | Tenant URL in integration config (+ optional signing secret) |
 | Email | **Real SMTP adapter** (nodemailer); sensitive sends go through human approval first | `SMTP_HOST`/`SMTP_PORT`/`SMTP_USER`/`SMTP_PASS`/`SMTP_FROM` server env |
-| Calendar / E-commerce / Accounting / Generic webhooks | Registry + config + event model | Provider credentials per system |
+| Calendar / E-commerce / Accounting | Registry + config + event model | Provider credentials per system |
 
 ## WhatsApp Business Platform (priority channel)
 
@@ -57,11 +58,23 @@ Customer → Meta webhook → integration routing (tenant + agent) → AI engine
 - Sensitive email sends are routed through the human approval gate unless the employee's `autoApproveTools` config explicitly trusts them.
 - **Without `SMTP_HOST`** the tool fails honestly: the reply says the email was **not sent**, and an `email_not_sent` activity is recorded for follow-up. It never claims delivery without a provider.
 
+## Facebook Messenger & Instagram (Meta)
+
+- **Outbound:** `POST https://graph.facebook.com/{v}/me/messages` (Send API) with the page access token (per-integration `credentials.page_access_token` preferred, else `META_PAGE_ACCESS_TOKEN`). Without a token, delivery reports `pending_credentials`.
+- **Inbound webhook:** `GET/POST /api/webhooks/messenger` and `/api/webhooks/instagram`. Verification uses `META_WEBHOOK_VERIFY_TOKEN` (falling back to the WhatsApp verify token). Messages are routed by **page id** (`config.page_id` on the integration) to the tenant and its assigned activated employee, then answered via the Send API.
+- Go-live: create a Meta app, get a page/system-user token with `pages_messaging` (and Instagram messaging permissions for IG), set the token on the integration (or server env), set `config.page_id`, and subscribe the page/IG account to the webhook URLs above.
+
+## Generic outbound webhook
+
+- Set `config.url` (public http/https; loopback/private URLs are refused by the SSRF guard) and optionally `credentials.signing_secret`. Each outbound message POSTs JSON `{event:'message.outbound', integration_id, channel, to, text, ts}` with header `X-ENJAZ-Signature: sha256=<hmac>` when a secret is set. Non-2xx responses are reported as failed deliveries — never faked.
+
 ## Assigning employees to channels
 Each integration stores `config.agent_id`. If unset, the first **activated** employee in the workspace receives messages. Suspended employees never receive production traffic (Studio/test runs still work for drafts).
 
 ## Billing & payments activation
-`BILLING_PROVIDER=manual` (default): invoices are issued in-platform and marked paid by an admin — full lifecycle modeled (plans, subscriptions, trials, usage, billing events). To connect a gateway (Stripe/Paddle/etc.): implement its checkout + webhook against the same invoice/subscription tables; invoice numbering, amounts and events already match that flow. Never mark a payment provider "connected" without credentials and a successful test transaction. Subscription cancellation is supported today (`POST /api/billing/subscription/cancel`, at-period-end by default) and plan limits (employee count, monthly executions) are enforced by the install and AI-execution paths.
+`BILLING_PROVIDER=manual` (default): invoices are issued in-platform and marked paid by an admin — full lifecycle modeled (plans, subscriptions, trials, usage, billing events).
+
+**Stripe (implemented, activates with keys):** set `BILLING_PROVIDER=stripe`, `STRIPE_SECRET_KEY`, and `STRIPE_WEBHOOK_SECRET`. Subscription changes then create a real Stripe Checkout Session (inline `price_data`, invoice/org/plan in metadata) and return `checkout_url` for the UI to redirect to; production boot refuses `stripe` without a secret key. Point a Stripe webhook endpoint at `https://YOUR-DOMAIN/api/billing/webhooks/stripe` for `checkout.session.completed` — the handler verifies the `Stripe-Signature` HMAC over the raw body (5-minute tolerance) and marks the matching invoice paid. Never mark a payment provider "connected" without credentials and a successful test transaction. Subscription cancellation is supported today (`POST /api/billing/subscription/cancel`, at-period-end by default) and plan limits (employees, seats, channels, monthly executions) are enforced across the install, invite, integration, and AI-execution paths.
 
 ## AI provider activation
 Default `AI_PROVIDER=rules` — deterministic bilingual intent engine + grounded replies, zero credentials. Set `AI_PROVIDER=openai` with `OPENAI_API_KEY` (and optionally `OPENAI_MODEL`, `OPENAI_BASE_URL` for any OpenAI-compatible endpoint) to have replies polished by an LLM using the same tool results as context. Tool selection and permissions always stay in the engine. Per-employee overrides (`ai_provider`/`ai_model` in the employee config, editable in Studio) take precedence over server env; every execution records the provider/model actually used, calls are retried once, and the base URL passes an SSRF guard (private/loopback targets are refused and the rules draft is used). The rules provider is deterministic and grounded — it is not presented as equivalent to a frontier LLM.

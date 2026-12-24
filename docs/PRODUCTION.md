@@ -37,18 +37,18 @@ docker run --rm -p 3000:3000 \
 
 - **Current runtime:** SQLite via the built-in `node:sqlite` driver (WAL,
   foreign keys, busy timeout), with versioned idempotent migrations applied
-  on boot (`schema_migrations`, currently v2: `users.token_version`,
+  on boot (`schema_migrations`, currently v3: `users.token_version`,
   `agent_approvals.expires_at`, `agent_executions.provider/model`,
-  `login_attempts`).
+  `login_attempts`); v3 adds the `password_resets` table (hashed, single-use reset tokens).
 - **PostgreSQL (prepared, not yet the runtime cutover):**
   `db/migrations/postgres/001_initial.sql` contains the full PostgreSQL
-  schema (40 tables, migrations v1+v2) and `src/core/postgres.ts` provides
+  schema (41 tables, migrations v1–v3) and `src/core/postgres.ts` provides
   the `pg` pool + health checks used by readiness. Verify the migration at
   any time against an embedded PostgreSQL engine:
 
   ```bash
   node scripts/verify-postgres-migration.mjs
-  # [pg] tables=40 migrations=1,2 users.token_version=1
+  # [pg] tables=41 migrations=1,2,3 users.token_version=1
   ```
 
   Honesty note: application repositories still execute against SQLite
@@ -73,7 +73,7 @@ Restore:
 1. Stop the server.
 2. Copy a verified backup over `DATABASE_PATH` (delete stale `-wal`/`-shm`).
 3. Start the server and confirm `GET /api/ready` reports
-   `schemaVersion: 2` and database `ok`.
+   `schemaVersion: 3` and database `ok`.
 
 For a future PostgreSQL runtime use `pg_dump -Fc "$DATABASE_URL"` /
 `pg_restore` per your provider's process.
@@ -89,6 +89,8 @@ the platform never simulates a successful connection:
   with an optional `webhook_secret` header check.
 - **Email:** live SMTP send when `SMTP_HOST` is configured; otherwise the
   email tool reports failure and records the attempt as not sent.
+- **Messenger/Instagram:** live with a Meta page token (per-integration or `META_PAGE_ACCESS_TOKEN`) + webhook registration; outbound generic webhooks need only a tenant URL (+ optional HMAC secret). SSRF-unsafe URLs are refused.
+- **Payments:** `manual` (admin-marked invoices) or `stripe` (real Checkout Sessions + signed webhooks) with `STRIPE_SECRET_KEY`/`STRIPE_WEBHOOK_SECRET`; production refuses to boot with `BILLING_PROVIDER=stripe` and no key.
 - **AI provider:** `rules` (built-in, zero-config) or OpenAI-compatible
   (`AI_PROVIDER=openai` + `OPENAI_API_KEY`); per-employee provider/model
   overrides live in Studio agent config, with retry + SSRF guarding on the

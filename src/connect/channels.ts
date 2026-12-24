@@ -3,6 +3,8 @@ import { jsonGet } from '../core/util.js';
 import type { Integration } from '../models/platform.js';
 import { logger } from '../core/logger.js';
 import nodemailer from 'nodemailer';
+import { isSafeOutboundUrl } from '../core/security.js';
+import crypto from 'node:crypto';
 
 /**
  * Channel adapters for ENJAZ Connect.
@@ -160,6 +162,85 @@ export function parseTelegramUpdate(payload: unknown): TelegramInbound[] {
   return out;
 }
 
+/* ---------------- Facebook Messenger / Instagram (Meta Graph API) ----------------
+ * Real Send API adapter: POST /{version}/me/messages with a page access
+ * token (per-integration credentials.page_access_token, else server env
+ * META_PAGE_ACCESS_TOKEN). Without a token it reports pending_credentials. */
+async function metaSend(kind: 'facebook' | 'instagram', integration: Integration, to: string, text: string): Promise<DeliveryResult> {
+  const credentials = jsonGet<Record<string, unknown>>(integration.credentials, {});
+  const token = String(credentials.page_access_token || credentials.access_token || config.meta.pageAccessToken || '');
+  if (!token) {
+    return {
+      delivered: false, status: 'pending_credentials',
+      detail: `${kind === 'facebook' ? 'Facebook Messenger' : 'Instagram'} page access token is not configured for this integration (credentials.page_access_token or META_PAGE_ACCESS_TOKEN). The message was stored, not delivered.`,
+    };
+  }
+  try {
+    const res = await fetch(`https://graph.facebook.com/${config.meta.apiVersion}/me/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        recipient: { id: to },
+        messaging_type: 'RESPONSE',
+        message: { text: text.slice(0, 2000) },
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+    const data = (await res.json().catch(() => ({}))) as { recipient_id?: string; message_id?: string; error?: { message?: string } };
+    if (!res.ok || data.error) {
+      logger.warn(`${kind} send failed`, { status: res.status, error: data.error?.message });
+      return { delivered: false, status: 'failed', detail: data.error?.message || `Meta API returned ${res.status}.` };
+    }
+    return { delivered: true, status: 'sent', providerMessageId: data.message_id };
+  } catch (e) {
+    return { delivered: false, status: 'failed', detail: e instanceof Error ? e.message : 'network error' };
+  }
+}
+
+const facebookAdapter: ChannelAdapter = { type: 'facebook', send: (i, to, text) => metaSend('facebook', i, to, text) };
+const instagramAdapter: ChannelAdapter = { type: 'instagram', send: (i, to, text) => metaSend('instagram', i, to, text) };
+
+/* ---------------- Generic outbound webhook ----------------
+ * POSTs a JSON event to the tenant-configured URL (config.url), signed
+ * with HMAC-SHA256 when a signing secret is set
+ * (credentials.signing_secret or config.webhook_secret). The URL must
+ * pass the SSRF guard (public https/http only). */
+async function webhookSend(integration: Integration, to: string, text: string): Promise<DeliveryResult> {
+  const cfg = jsonGet<Record<string, unknown>>(integration.config, {});
+  const credentials = jsonGet<Record<string, unknown>>(integration.credentials, {});
+  const url = String(cfg.url || cfg.endpoint_url || '');
+  if (!url) {
+    return {
+      delivered: false, status: 'pending_credentials',
+      detail: 'Webhook URL is not configured for this integration (config.url). The message was stored, not delivered.',
+    };
+  }
+  if (!isSafeOutboundUrl(url)) {
+    return { delivered: false, status: 'failed', detail: 'Webhook URL was refused by the SSRF guard (private/loopback targets are not allowed).' };
+  }
+  const secret = String(credentials.signing_secret || cfg.webhook_secret || '');
+  const payloadObj = {
+    event: 'message.outbound', integration_id: integration.id, channel: integration.type,
+    to, text, ts: Date.now(),
+  };
+  const body = JSON.stringify(payloadObj);
+  const headers: Record<string, string> = { 'Content-Type': 'application/json', 'X-ENJAZ-Event': 'message.outbound' };
+  if (secret) {
+    headers['X-ENJAZ-Signature'] = 'sha256=' + crypto.createHmac('sha256', secret).update(body).digest('hex');
+  }
+  try {
+    const res = await fetch(url, { method: 'POST', headers, body, signal: AbortSignal.timeout(10000) });
+    if (!res.ok) {
+      return { delivered: false, status: 'failed', detail: `Webhook endpoint returned ${res.status}.` };
+    }
+    return { delivered: true, status: 'sent', providerMessageId: res.headers.get('x-request-id') || undefined };
+  } catch (e) {
+    return { delivered: false, status: 'failed', detail: e instanceof Error ? e.message : 'network error' };
+  }
+}
+
+const webhookAdapter: ChannelAdapter = { type: 'webhook', send: webhookSend };
+
 function genericAdapter(type: string): ChannelAdapter {
   return {
     type,
@@ -176,6 +257,10 @@ const ADAPTERS: Record<string, ChannelAdapter> = {
   whatsapp: whatsappAdapter,
   telegram: telegramAdapter,
   email: emailAdapter,
+  facebook: facebookAdapter,
+  messenger: facebookAdapter,
+  instagram: instagramAdapter,
+  webhook: webhookAdapter,
   test: testAdapter,
   web_chat: testAdapter,
 };
@@ -197,6 +282,7 @@ export interface InboundMessage {
   from: string;
   text: string;
   phoneNumberId?: string;
+  pageId?: string;
   messageId?: string;
   timestamp?: number;
 }
@@ -227,6 +313,33 @@ export function parseWhatsAppPayload(payload: unknown): InboundMessage[] {
           timestamp: m.timestamp ? Number(m.timestamp) * 1000 : undefined,
         });
       }
+    }
+  }
+  return out;
+}
+
+
+/** Parse a Messenger/Instagram webhook payload (entry[].messaging[]) into normalized inbound messages. */
+export function parseMetaPayload(payload: unknown): InboundMessage[] {
+  const out: InboundMessage[] = [];
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return out;
+  const root = payload as Record<string, unknown>;
+  const entry = (root.entry as Array<Record<string, unknown>>) || [];
+  for (const e of entry) {
+    const pageId = e.id ? String(e.id) : undefined;
+    const messaging = (e.messaging as Array<Record<string, unknown>>) || [];
+    for (const m of messaging) {
+      const sender = m.sender as Record<string, unknown> | undefined;
+      const message = m.message as Record<string, unknown> | undefined;
+      const body = typeof message?.text === 'string' ? message.text : '';
+      if (!body || !sender?.id) continue;
+      out.push({
+        from: String(sender.id),
+        text: body,
+        pageId,
+        messageId: typeof message?.mid === 'string' ? message.mid : undefined,
+        timestamp: typeof m.timestamp === 'number' ? m.timestamp : undefined,
+      });
     }
   }
   return out;

@@ -24,7 +24,10 @@ export function createApp() {
   const app = express();
   app.disable('x-powered-by');
   app.use(securityHeaders);
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({
+    limit: '1mb',
+    verify: (req, _res, buf) => { (req as unknown as { rawBody?: Buffer }).rawBody = Buffer.from(buf); },
+  }));
   app.use(csrfOriginGuard);
   app.use(contextMiddleware);
 

@@ -2,8 +2,8 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { asyncHandler, setCookie, requireUser, requireOrg, requireCap, json } from '../core/api.js';
 import { badRequest, forbidden, notFound } from '../core/errors.js';
-import { createOrg, addMember, listUserOrgs, listMembers, updateOrg, createInvitation, getInvitationByToken, markInvitationUsed, getMembership } from '../models/orgs.js';
-import { upsertSubscription, getPlanBySlug, recordBillingEvent } from '../models/platform.js';
+import { createOrg, addMember, listUserOrgs, listMembers, updateOrg, createInvitation, getInvitationByToken, markInvitationUsed, getMembership, countPendingInvitations } from '../models/orgs.js';
+import { upsertSubscription, getPlanBySlug, recordBillingEvent, getOrgPlanLimits } from '../models/platform.js';
 import { getUserByEmail } from '../models/users.js';
 import { recordAudit } from '../models/audit.js';
 import { isLocale } from '../core/i18n.js';
@@ -63,6 +63,12 @@ const inviteSchema = z.object({ email: z.string().email(), role: z.enum(['admin'
 orgsRouter.post('/current/invite', requireUser, requireOrg, requireCap('manage_team'), asyncHandler(async (req, res) => {
   const parsed = inviteSchema.safeParse(req.body);
   if (!parsed.success) throw badRequest('Valid email and role are required');
+  // Plan enforcement: seats = current members + already-issued pending invitations.
+  const { limits } = getOrgPlanLimits(req.org!.id);
+  const seatCap = typeof limits.seats === 'number' ? limits.seats : -1;
+  if (seatCap > 0 && listMembers(req.org!.id).length + countPendingInvitations(req.org!.id) >= seatCap) {
+    throw forbidden(`Plan limit reached: your subscription allows at most ${seatCap} seats (members + pending invitations). Upgrade from Billing to add more.`);
+  }
   const { token, id } = createInvitation(req.org!.id, parsed.data.email, parsed.data.role);
   recordAudit({ orgId: req.org!.id, userId: req.user!.id, action: 'org.invited', entity: 'invitation', entityId: id, meta: { email: parsed.data.email, role: parsed.data.role } });
   json(res, 201, {
@@ -83,6 +89,14 @@ orgsRouter.post('/invitations/accept', requireUser, asyncHandler(async (req, res
   const user = req.user!;
   if (inv.email !== user.email.toLowerCase()) {
     throw forbidden('This invitation was issued for a different email address. Sign in with the invited account.');
+  }
+  const alreadyMember = getMembership(inv.org_id, user.id);
+  if (!alreadyMember) {
+    const { limits } = getOrgPlanLimits(inv.org_id);
+    const seatCap = typeof limits.seats === 'number' ? limits.seats : -1;
+    if (seatCap > 0 && listMembers(inv.org_id).length >= seatCap) {
+      throw forbidden(`Plan limit reached: this workspace already has ${seatCap} seats in use. Ask an admin to upgrade the plan.`);
+    }
   }
   addMember(inv.org_id, user.id, inv.role);
   markInvitationUsed(parsed.data.token);

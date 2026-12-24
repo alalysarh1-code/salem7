@@ -48,12 +48,12 @@ Override with `DEMO_USER_EMAIL`, `DEMO_USER_PASSWORD`, `DEMO_ADMIN_EMAIL`, `DEMO
 |---|---|---|
 | Runtime | Node.js 22 + TypeScript (strict) | Type-safe services, huge ecosystem, long-term maintainability |
 | HTTP | Express 4 | Stable, minimal, well-understood security surface |
-| Persistence | SQLite via built-in `node:sqlite` (current runtime) | Real relational persistence with **zero native builds**; WAL mode; versioned idempotent migrations (schema v2) on boot. PostgreSQL schema migration (40 tables) + `pg` pool/health are prepared and verified — see [`docs/PRODUCTION.md`](docs/PRODUCTION.md) for the staged cutover |
+| Persistence | SQLite via built-in `node:sqlite` (current runtime) | Real relational persistence with **zero native builds**; WAL mode; versioned idempotent migrations (schema v3) on boot. PostgreSQL schema migrations (41 tables) + `pg` pool/health are prepared and verified — see [`docs/PRODUCTION.md`](docs/PRODUCTION.md) for the staged cutover |
 | Validation | Zod | Runtime input schemas for every tool and API |
 | Auth | bcryptjs + JWT session cookie (HttpOnly, SameSite=Lax) | No session store needed; secure defaults |
 | AI provider | Pluggable: `rules` (default, zero-config) or OpenAI-compatible | Guarantees operability and testability without keys; LLM path activates with `AI_PROVIDER=openai` |
 | Frontend | Dependency-free SPA (HTML/CSS/JS) served by the API | No build step, instant preview, full RTL/LTR + dark/light theming |
-| Tests | Vitest (45 tests) | Auth, tenant isolation, RBAC, store, engine tool-calling, injection defense, WhatsApp/Telegram webhooks, SMTP honesty, LLM polish (mocked), workflows + cancellation, billing, plan limits, knowledge search/upload, approval expiry, document generation |
+| Tests | Vitest (61 tests) | Auth + password reset, tenant isolation, RBAC, store, engine tool-calling, injection defense, WhatsApp/Telegram/Messenger webhooks, SMTP honesty, generic webhook (HMAC), LLM polish (mocked), workflows + cancellation, billing + Stripe (mocked API + signed webhook), seats/channels/execution plan limits, knowledge search/upload, approval expiry, document generation |
 
 ## Architecture
 
@@ -72,7 +72,7 @@ src/
   connect/channels.ts   WhatsApp Cloud API, Telegram Bot API, SMTP email adapters; webhook parse/verify
   routes/               auth, orgs, crm, store, workforce, automation, connect, billing, admin
   middleware/auth.ts    Session → user + tenant context resolution (isolation boundary)
-tests/                  platform.test.ts (28), provider.test.ts (17)
+tests/                  platform.test.ts (34), provider.test.ts (27)
 ```
 
 **Multi-tenancy:** every tenant table carries `org_id`; the generic repository and all model queries filter by it, and the request context (`req.org`) is resolved from a verified membership. Cross-tenant reads/writes return 404. Isolation is covered by automated tests.
@@ -86,8 +86,8 @@ tests/                  platform.test.ts (28), provider.test.ts (17)
 - **C — Agent Studio:** create employees from scratch (name, instructions, budget, tool selection), configure permissions/budgets, add knowledge sources, test in a sandbox chat, publish/activate.
 - **D — Workforce:** employee directory, activate/suspend, budgets, execution history, approvals queue (approve executes the held tool), conversation transcripts, per-agent memory.
 - **E — Automation:** visual-ish builder with presets, event/schedule/manual triggers, condition branches, tasks/notifications/AI-delegation steps, retries, run logs.
-- **F — Connect:** integration registry per tenant; WhatsApp Business Platform (real Cloud API adapter + webhooks), Telegram (real Bot API adapter + secret-verified webhook), email (real SMTP via nodemailer), test adapter (works instantly), web chat, and architecture-level adapters for Messenger/Instagram/calendar/e-commerce/accounting/webhooks.
-- **Commercial:** plans (Starter/Growth/Enterprise, seeded), trials, platform & employee subscriptions, invoices, usage metering, plan-limit enforcement (employee count + monthly executions), subscription cancellation at period end, manual payment marking with a gateway-ready event model.
+- **F — Connect:** integration registry per tenant; WhatsApp Business Platform (real Cloud API adapter + webhooks), Telegram (real Bot API adapter + secret-verified webhook), Facebook Messenger & Instagram (real Meta Send API + webhooks), email (real SMTP via nodemailer), generic outbound webhook (HMAC-signed, SSRF-guarded), test adapter (works instantly), web chat, and architecture-level adapters for calendar/e-commerce/accounting sync.
+- **Commercial:** plans (Starter/Growth/Enterprise, seeded), trials, platform & employee subscriptions, invoices, usage metering, plan-limit enforcement (employees, seats, channels, monthly executions), subscription cancellation at period end, manual payment marking, and a real Stripe Checkout + signed-webhook adapter (activates with `BILLING_PROVIDER=stripe` + keys).
 - **Platform Admin:** organizations (+ member role management/removal), users, template publishing, plans, system health, security events, global audit. Separately permissioned from tenant admins.
 
 ## Environment variables
@@ -108,20 +108,21 @@ Until credentials exist, messages still flow end-to-end through the stored conve
 
 **Fully operational (no credentials needed):** auth & organizations, RBAC, tenant isolation, complete CRM, Agent Store (17 real templates), installation & subscriptions, Agent Studio, Workforce (activation, executions, approvals, transcripts, memory), automation engine, test/web-chat messaging, billing lifecycle (manual provider), platform admin, bilingual RTL/LTR UI with themes, audit trails, rate limiting, security events.
 
-**Activates with credentials (real adapters implemented):** WhatsApp Cloud API live send/receive (`WHATSAPP_*`), Telegram Bot API send/receive (per-integration bot token or `TELEGRAM_BOT_TOKEN` + webhook registration), SMTP email delivery (`SMTP_*`), OpenAI-compatible reply generation (`AI_PROVIDER=openai`), payment gateways (model + webhook-ready events; set `BILLING_PROVIDER`).
+**Activates with credentials (real adapters implemented):** WhatsApp Cloud API live send/receive (`WHATSAPP_*`), Telegram Bot API send/receive (per-integration bot token or `TELEGRAM_BOT_TOKEN` + webhook registration), Facebook Messenger / Instagram send/receive (per-integration page token or `META_PAGE_ACCESS_TOKEN` + webhook registration), SMTP email delivery (`SMTP_*`), generic outbound webhooks (tenant URL + HMAC secret), OpenAI-compatible reply generation (`AI_PROVIDER=openai`), Stripe payments (Checkout Sessions + signed webhooks; `BILLING_PROVIDER=stripe` + `STRIPE_SECRET_KEY`/`STRIPE_WEBHOOK_SECRET`).
 
-**Architecture-ready (config, routing and webhook hosting in place; provider credentials complete the activation):** Facebook Messenger, Instagram messaging, external calendars/e-commerce/accounting sync.
+**Architecture-ready (config, routing and webhook hosting in place; provider credentials complete the activation):** external calendars/e-commerce/accounting sync.
 
 ## Tests
 
 ```bash
-npm test        # 45 tests: auth, isolation, RBAC, store, engine, injection defense,
-                # approvals + expiry, workflows + cancellation, WhatsApp/Telegram webhooks,
+npm test        # 61 tests: auth + password reset, isolation, RBAC, store, engine, injection defense,
+                # approvals + expiry, workflows + cancellation, WhatsApp/Telegram/Messenger webhooks,
+                # generic webhook HMAC/SSRF, Stripe checkout + webhook signature,
                 # SMTP honesty, LLM polish (mocked endpoint), billing + plan limits,
-                # knowledge search/upload/delete, document generation, i18n intents
+                # seats/channels limits, knowledge search/upload/delete, document generation, i18n intents
 npm run build   # strict TypeScript check
 ```
 
 ## Security notes
 
-HttpOnly session cookies (Secure in production), bcrypt password hashing with a ≥10-char letter+digit policy, JWT token-version session revocation (password change / revoke-all invalidates older sessions immediately — see Settings → Security), per-email+IP login lockout, per-tenant query scoping, field allowlists on writes, Zod validation on APIs and tools, rate limiting (strict on auth), security headers + CSP, CSRF origin guard on cookie-authenticated mutations, SSRF guard on outbound LLM calls, webhook token/secret verification, secrets only via environment (never in code or responses — integration credentials are write-only over the API), prompt-injection guardrails, and immutable audit/security-event logs.
+HttpOnly session cookies (Secure in production), bcrypt password hashing with a ≥10-char letter+digit policy, JWT token-version session revocation (password change / revoke-all invalidates older sessions immediately — see Settings → Security), per-email+IP login lockout, hashed single-use password-reset tokens (1h, anti-enumeration responses, delivered only via real SMTP when configured), per-tenant query scoping, field allowlists on writes, Zod validation on APIs and tools, rate limiting (strict on auth), security headers + CSP, CSRF origin guard on cookie-authenticated mutations, SSRF guard on outbound LLM calls, webhook token/secret verification, secrets only via environment (never in code or responses — integration credentials are write-only over the API), prompt-injection guardrails, and immutable audit/security-event logs.

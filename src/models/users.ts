@@ -98,3 +98,40 @@ export function recordFailedLogin(email: string, ip: string): { failures: number
 export function resetLoginAttempts(email: string, ip: string): void {
   getDb().prepare('DELETE FROM login_attempts WHERE email = ? AND ip = ?').run(email.toLowerCase(), ip);
 }
+
+
+/* ---------------- Password reset tokens (hashed at rest) ----------------
+ * Only the SHA-256 hash of the emailed token is stored. Tokens are
+ * single-use, expire quickly, and issuing a new one invalidates older
+ * unused tokens for the same user. */
+export interface PasswordResetRow {
+  id: string; user_id: string; email: string; token_hash: string;
+  expires_at: number; used_at: number | null; created_at: number;
+}
+
+export function createPasswordReset(userId: string, email: string, tokenHash: string, expiresAt: number): string {
+  const db = getDb();
+  const ts = now();
+  db.prepare('UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at IS NULL').run(ts, userId);
+  const id = uid('pwr');
+  db.prepare('INSERT INTO password_resets (id, user_id, email, token_hash, expires_at, used_at, created_at) VALUES (?, ?, ?, ?, ?, NULL, ?)')
+    .run(id, userId, email.toLowerCase(), tokenHash, expiresAt, ts);
+  return id;
+}
+
+export function getPasswordResetByHash(tokenHash: string): PasswordResetRow | undefined {
+  return getDb().prepare('SELECT * FROM password_resets WHERE token_hash = ?').get(tokenHash) as unknown as PasswordResetRow | undefined;
+}
+
+export function markPasswordResetUsed(id: string): void {
+  getDb().prepare('UPDATE password_resets SET used_at = ? WHERE id = ?').run(now(), id);
+}
+
+export function invalidatePasswordResets(userId: string, exceptId?: string): void {
+  const db = getDb();
+  if (exceptId) {
+    db.prepare('UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at IS NULL AND id != ?').run(now(), userId, exceptId);
+  } else {
+    db.prepare('UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at IS NULL').run(now(), userId);
+  }
+}

@@ -1,16 +1,17 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { asyncHandler, requireUser, requireOrg, requireCap, json } from '../core/api.js';
-import { badRequest, notFound } from '../core/errors.js';
+import { badRequest, notFound, forbidden } from '../core/errors.js';
 import {
   listIntegrations, getIntegration, createIntegration, updateIntegration, deleteIntegration,
   findWhatsAppIntegrationByPhoneId, recordWebhookEvent, listWebhookEvents, getIntegrationById,
+  findIntegrationByPageId, getOrgPlanLimits,
 } from '../models/platform.js';
 import { listInstalledAgents, getInstalledAgent } from '../models/agents.js';
-import { getAdapter, verifyWebhook, parseWhatsAppPayload, parseTelegramUpdate } from '../connect/channels.js';
+import { getAdapter, verifyWebhook, parseWhatsAppPayload, parseTelegramUpdate, parseMetaPayload } from '../connect/channels.js';
 import { runAgentMessage } from '../ai/engine.js';
 import { config } from '../core/config.js';
-import { recordSecurityEvent } from '../core/security.js';
+import { recordSecurityEvent, isSafeOutboundUrl } from '../core/security.js';
 import { recordAudit } from '../models/audit.js';
 import { jsonGet, jsonSet } from '../core/util.js';
 import { logger } from '../core/logger.js';
@@ -40,6 +41,13 @@ function computeStatus(type: string, cfg: Record<string, unknown>, credentials: 
   if (type === 'email') {
     return config.smtp.host ? 'connected' : 'pending_credentials';
   }
+  if (type === 'facebook' || type === 'messenger' || type === 'instagram') {
+    return credentials.page_access_token || credentials.access_token || config.meta.pageAccessToken ? 'connected' : 'pending_credentials';
+  }
+  if (type === 'webhook') {
+    const url = String(cfg.url || cfg.endpoint_url || '');
+    return url && isSafeOutboundUrl(url) ? 'connected' : 'pending_credentials';
+  }
   return 'pending_credentials';
 }
 
@@ -57,6 +65,12 @@ connectRouter.post('/integrations', ...write, asyncHandler(async (req, res) => {
   const parsed = intSchema.safeParse(req.body);
   if (!parsed.success) throw badRequest('type and name are required', parsed.error.issues);
   const cfg = parsed.data.config ?? {};
+  // Plan enforcement: channel-count limit from the org subscription.
+  const { limits } = getOrgPlanLimits(req.org!.id);
+  const channelCap = typeof limits.channels === 'number' ? limits.channels : -1;
+  if (channelCap > 0 && listIntegrations(req.org!.id).length >= channelCap) {
+    throw forbidden(`Plan limit reached: your subscription allows at most ${channelCap} connected channels. Upgrade from Billing to connect more.`);
+  }
   const created = createIntegration(req.org!.id, {
     type: parsed.data.type, name: parsed.data.name,
     status: computeStatus(parsed.data.type, cfg, parsed.data.credentials ?? {}),
@@ -80,9 +94,18 @@ connectRouter.patch('/integrations/:id', ...write, asyncHandler(async (req, res)
   const patch: Record<string, unknown> = {};
   if (parsed.data.name !== undefined) patch.name = parsed.data.name;
   if (parsed.data.config !== undefined) patch.config = jsonSet(parsed.data.config);
-  if (parsed.data.credentials !== undefined) patch.credentials = jsonSet(parsed.data.credentials);
+  const existingCreds = jsonGet<Record<string, unknown>>(existing.credentials, {});
+  let creds = existingCreds;
+  if (parsed.data.credentials !== undefined) {
+    // Merge credentials: provided non-empty values overwrite, empty/null deletes,
+    // omitted keys are kept (so the UI's "blank = keep current" works per-field).
+    creds = { ...existingCreds };
+    for (const [k, v] of Object.entries(parsed.data.credentials)) {
+      if (v === null || v === '') delete creds[k]; else creds[k] = v;
+    }
+    patch.credentials = jsonSet(creds);
+  }
   const cfg = parsed.data.config ?? jsonGet<Record<string, unknown>>(existing.config, {});
-  const creds = parsed.data.credentials ?? jsonGet<Record<string, unknown>>(existing.credentials, {});
   patch.status = parsed.data.status ?? computeStatus(existing.type, cfg, creds);
   const updated = updateIntegration(req.org!.id, req.params.id, patch as never);
   json(res, 200, { integration: presentIntegration(updated as unknown as Record<string, unknown>) });
@@ -254,3 +277,66 @@ whatsappWebhookRouter.post('/telegram/:integrationId', asyncHandler(async (req, 
   }
   json(res, 200, { ok: true, processed });
 }));
+
+
+/* ---------------- Messenger / Instagram webhooks (Meta) ----------------
+ * GET: subscription verification (same hub.* pattern as WhatsApp; verify
+ * token from META_WEBHOOK_VERIFY_TOKEN, falling back to the WhatsApp one).
+ * POST: entry.messaging[] events routed by page id (config.page_id) to the
+ * tenant integration, then to its assigned activated employee. */
+function metaVerifyHandler(kind: string) {
+  return (req: import('express').Request, res: import('express').Response) => {
+    const expected = config.meta.verifyToken || config.whatsapp.verifyToken;
+    const challenge = verifyWebhook(req.query as unknown as Record<string, unknown>, expected);
+    if (challenge) return res.status(200).send(challenge);
+    recordSecurityEvent({ type: 'meta_webhook_verify_failed', severity: 'warn', detail: { path: `/api/webhooks/${kind}` } });
+    res.status(403).send('verification failed');
+  };
+}
+
+whatsappWebhookRouter.get('/messenger', metaVerifyHandler('messenger'));
+whatsappWebhookRouter.get('/instagram', metaVerifyHandler('instagram'));
+
+function registerMetaWebhook(kind: 'facebook' | 'instagram') {
+  whatsappWebhookRouter.post(`/${kind === 'facebook' ? 'messenger' : 'instagram'}`, asyncHandler(async (req, res) => {
+    const payload = req.body as unknown;
+    const messages = parseMetaPayload(payload);
+    // Acknowledge fast (Meta requirement); processing is logged, never 500s.
+    res.status(200).json({ received: true, messages: messages.length });
+    for (const msg of messages) {
+      try {
+        const target = msg.pageId ? findIntegrationByPageId(msg.pageId) : undefined;
+        if (!target) {
+          recordWebhookEvent(null, null, `${kind}.inbound`, { from: msg.from, page_id: msg.pageId }, 'unrouted');
+          logger.warn(`${kind} inbound without matching integration`, { pageId: msg.pageId });
+          continue;
+        }
+        const cfg = jsonGet<Record<string, unknown>>(target.config, {});
+        let agentId = cfg.agent_id ? String(cfg.agent_id) : '';
+        if (!agentId) {
+          const agents = listInstalledAgents(target.org_id).filter((a) => a.status === 'activated');
+          agentId = agents[0]?.id || '';
+        }
+        recordWebhookEvent(target.org_id, target.id, `${kind}.inbound`, { from: msg.from, message_id: msg.messageId }, 'processing');
+        if (!agentId) {
+          recordWebhookEvent(target.org_id, target.id, `${kind}.inbound`, { from: msg.from }, 'no_agent_assigned');
+          continue;
+        }
+        const locale = /[\u0600-\u06FF]/.test(msg.text) ? 'ar' : 'en';
+        const result = await runAgentMessage({
+          orgId: target.org_id, agentId, customerIdentifier: msg.from,
+          channel: kind, text: msg.text, locale: locale as 'ar' | 'en',
+        });
+        if (result.ok && result.reply) {
+          const delivery = await getAdapter(kind).send(target, msg.from, result.reply);
+          logger.info(`${kind} reply attempted`, { orgId: target.org_id, delivery: delivery.status });
+        }
+      } catch (e) {
+        logger.error(`${kind} webhook processing failed`, { error: e instanceof Error ? e.message : String(e) });
+      }
+    }
+  }));
+}
+
+registerMetaWebhook('facebook');
+registerMetaWebhook('instagram');

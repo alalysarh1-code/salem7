@@ -36,6 +36,7 @@ export const config = {
   databaseUrl: str('DATABASE_URL'),
   workflowTimeoutMs: int('WORKFLOW_TIMEOUT_MS', 120000),
   approvalExpiryHours: int('APPROVAL_EXPIRY_HOURS', 48),
+  passwordResetExpiryHours: int('PASSWORD_RESET_EXPIRY_HOURS', 1),
   ai: {
     provider: str('AI_PROVIDER', 'rules'),
     openaiApiKey: str('OPENAI_API_KEY'),
@@ -59,9 +60,16 @@ export const config = {
     from: str('SMTP_FROM', 'ENJAZ FORCE <no-reply@enjaz.force>'),
   },
   telegram: { botToken: str('TELEGRAM_BOT_TOKEN') },
+  meta: {
+    pageAccessToken: str('META_PAGE_ACCESS_TOKEN'),
+    verifyToken: str('META_WEBHOOK_VERIFY_TOKEN'),
+    apiVersion: str('META_API_VERSION', 'v19.0'),
+  },
   billing: {
     provider: str('BILLING_PROVIDER', 'manual'),
     defaultCurrency: str('DEFAULT_CURRENCY', 'USD'),
+    stripeSecretKey: str('STRIPE_SECRET_KEY'),
+    stripeWebhookSecret: str('STRIPE_WEBHOOK_SECRET'),
   },
   enableSignups: bool('ENABLE_SIGNUPS', true),
 };
@@ -86,6 +94,9 @@ export function validateProductionConfig(cfg: typeof config): ConfigProblem[] {
   }
   if (cfg.whatsapp.accessToken && !cfg.whatsapp.phoneNumberId) {
     problems.push({ field: 'WHATSAPP_PHONE_NUMBER_ID', message: 'WHATSAPP_ACCESS_TOKEN is set but WHATSAPP_PHONE_NUMBER_ID is missing.' });
+  }
+  if (cfg.billing.provider === 'stripe' && !cfg.billing.stripeSecretKey) {
+    problems.push({ field: 'STRIPE_SECRET_KEY', message: 'BILLING_PROVIDER=stripe requires STRIPE_SECRET_KEY, or set BILLING_PROVIDER=manual.' });
   }
   if (cfg.ai.provider === 'openai' && !cfg.ai.openaiApiKey) {
     problems.push({ field: 'OPENAI_API_KEY', message: 'AI_PROVIDER=openai requires OPENAI_API_KEY, or set AI_PROVIDER=rules.' });

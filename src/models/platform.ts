@@ -46,6 +46,18 @@ export function findWhatsAppIntegrationByPhoneId(phoneNumberId: string): Integra
   return undefined;
 }
 
+/** Find a Messenger/Instagram integration by its Meta page id (any tenant; webhook routing only). */
+export function findIntegrationByPageId(pageId: string): Integration | undefined {
+  const rows = getDb().prepare("SELECT * FROM integrations WHERE type IN ('facebook', 'messenger', 'instagram')").all() as unknown as Integration[];
+  for (const r of rows) {
+    try {
+      const cfg = JSON.parse(r.config || '{}') as Record<string, unknown>;
+      if (String(cfg.page_id || '') === pageId) return r;
+    } catch { /* ignore malformed */ }
+  }
+  return undefined;
+}
+
 export function recordWebhookEvent(orgId: string | null, integrationId: string | null, eventType: string, payload: unknown, status = 'received'): string {
   const id = uid('wh');
   getDb().prepare('INSERT INTO webhook_events (id, org_id, integration_id, event_type, payload, received_at, status) VALUES (?, ?, ?, ?, ?, ?, ?)')

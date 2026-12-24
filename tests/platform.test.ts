@@ -550,3 +550,184 @@ describe('production feature wiring', () => {
     expect(after.data.items.some((m: any) => m.user_id === member.user_id)).toBe(false);
   });
 });
+
+
+describe('completion features', () => {
+  it('password reset: generic responses, hashed tokens, session revocation, single use', async () => {
+    const resetClient = new Client();
+    const reg = await resetClient.post('/api/auth/register', {
+      name: 'Reset Flow', email: 'reset-flow@example.com', password: 'StartPass123!', orgName: 'Reset Org',
+    });
+    expect(reg.status).toBe(201);
+
+    const ghost = await new Client().post('/api/auth/forgot-password', { email: 'ghost@example.com' });
+    expect(ghost.status).toBe(200);
+    expect(ghost.data.message).toContain('If an account exists');
+    const real = await new Client().post('/api/auth/forgot-password', { email: 'reset-flow@example.com' });
+    expect(real.status).toBe(200);
+    expect(real.data.message).toBe(ghost.data.message);
+
+    const { getDb } = await import('../src/core/db.js');
+    const db = getDb();
+    const rows = db.prepare('SELECT * FROM password_resets WHERE email = ?').all('reset-flow@example.com') as any[];
+    expect(rows.length).toBeGreaterThanOrEqual(1);
+    expect(rows[0].token_hash).toMatch(/^[a-f0-9]{64}$/);
+    expect(rows[0].used_at).toBeNull();
+
+    // Simulate the token delivered by email (minted through the model layer,
+    // exactly as the forgot-password endpoint does before sending).
+    const crypto = await import('node:crypto');
+    const { createPasswordReset, getUserByEmail } = await import('../src/models/users.js');
+    const user = getUserByEmail('reset-flow@example.com')!;
+    const token = 'reset-token-from-email-0123456789';
+    const hash = crypto.createHash('sha256').update(token).digest('hex');
+    createPasswordReset(user.id, user.email, hash, Date.now() + 3600000);
+
+    const bad = await new Client().post('/api/auth/reset-password', { token: 'wrong-token-value-000', new_password: 'NewSecret123!' });
+    expect(bad.status).toBe(400);
+
+    const ok = await new Client().post('/api/auth/reset-password', { token, new_password: 'NewSecret123!' });
+    expect(ok.status).toBe(200);
+
+    const meOld = await resetClient.get('/api/auth/me');
+    expect(meOld.status).toBe(401);
+
+    const reuse = await new Client().post('/api/auth/reset-password', { token, new_password: 'AnotherPass123' });
+    expect(reuse.status).toBe(400);
+
+    const expiredToken = 'expired-reset-token-987654321';
+    const expiredHash = crypto.createHash('sha256').update(expiredToken).digest('hex');
+    createPasswordReset(user.id, user.email, expiredHash, Date.now() - 1000);
+    const expired = await new Client().post('/api/auth/reset-password', { token: expiredToken, new_password: 'AnotherPass123' });
+    expect(expired.status).toBe(400);
+
+    const oldLogin = await new Client().post('/api/auth/login', { email: 'reset-flow@example.com', password: 'StartPass123!' });
+    expect(oldLogin.status).toBe(401);
+    const newLogin = await new Client().post('/api/auth/login', { email: 'reset-flow@example.com', password: 'NewSecret123!' });
+    expect(newLogin.status).toBe(200);
+  });
+
+  it('enforces the plan seats limit on invitations (org B)', async () => {
+    const { getDb } = await import('../src/core/db.js');
+    const db = getDb();
+    const before = db.prepare("SELECT limits FROM plans WHERE slug = 'starter'").get() as { limits: string };
+    const limits = JSON.parse(before.limits);
+    limits.seats = 1;
+    db.prepare("UPDATE plans SET limits = ? WHERE slug = 'starter'").run(JSON.stringify(limits));
+    try {
+      const inv = await orgB.post('/api/orgs/current/invite', { email: 'seat-limit@example.com', role: 'member' });
+      expect(inv.status).toBe(403);
+      expect(JSON.stringify(inv.data)).toContain('seats');
+    } finally {
+      db.prepare("UPDATE plans SET limits = ? WHERE slug = 'starter'").run(before.limits);
+    }
+  });
+
+  it('enforces the plan channels limit on integration creation (org B starter = 2)', async () => {
+    const a = await orgB.post('/api/connect/integrations', { type: 'test', name: 'B channel one', config: {} });
+    expect(a.status).toBe(201);
+    const b = await orgB.post('/api/connect/integrations', { type: 'test', name: 'B channel two', config: {} });
+    expect(b.status).toBe(201);
+    const c = await orgB.post('/api/connect/integrations', { type: 'test', name: 'B channel three', config: {} });
+    expect(c.status).toBe(403);
+    expect(JSON.stringify(c.data)).toContain('channels');
+  });
+
+  it('verifies and routes Messenger webhooks by page id', async () => {
+    const integ = await orgA.post('/api/connect/integrations', {
+      type: 'facebook', name: 'Support Messenger',
+      config: { page_id: 'PAGE12345', agent_id: agentA }, credentials: {},
+    });
+    expect(integ.status).toBe(201);
+    expect(integ.data.integration.status).toBe('pending_credentials');
+
+    const vres = await fetch(`${base}/api/webhooks/messenger?hub.mode=subscribe&hub.verify_token=enjaz-webhook-verify&hub.challenge=META42`);
+    expect(vres.status).toBe(200);
+    expect(await vres.text()).toBe('META42');
+    const bad = await fetch(`${base}/api/webhooks/messenger?hub.mode=subscribe&hub.verify_token=wrong&hub.challenge=X`);
+    expect(bad.status).toBe(403);
+
+    const payload = {
+      object: 'page',
+      entry: [{ id: 'PAGE12345', messaging: [{ sender: { id: 'psid-99' }, timestamp: 1700000000000, message: { mid: 'm.meta1', text: 'Hello, I have a problem with my order' } }] }],
+    };
+    const res = await fetch(`${base}/api/webhooks/messenger`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+    });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.messages).toBe(1);
+    await new Promise((r) => setTimeout(r, 700));
+    const threads = await orgA.get('/api/workforce/threads');
+    expect(threads.data.items.some((x: any) => x.channel === 'facebook')).toBe(true);
+  });
+
+  it('marks webhook integrations by URL safety and never leaks the signing secret', async () => {
+    const unsafe = await orgA.post('/api/connect/integrations', {
+      type: 'webhook', name: 'Unsafe hook',
+      config: { url: 'http://127.0.0.1:9000/hook' }, credentials: { signing_secret: 'topsecretvalue' },
+    });
+    expect(unsafe.status).toBe(201);
+    expect(unsafe.data.integration.status).toBe('pending_credentials');
+
+    const safe = await orgA.post('/api/connect/integrations', {
+      type: 'webhook', name: 'Good hook',
+      config: { url: 'https://hooks.example.test/enjaz' }, credentials: { signing_secret: 's3cr3t-value' },
+    });
+    expect(safe.status).toBe(201);
+    expect(safe.data.integration.status).toBe('connected');
+    expect(safe.data.integration.credentials_configured).toBe(true);
+    expect(JSON.stringify(safe.data)).not.toContain('s3cr3t-value');
+  });
+
+  it('stripe: creates a checkout session and marks the invoice paid via signed webhook', async () => {
+    const { config } = await import('../src/core/config.js');
+    const crypto = await import('node:crypto');
+    const originalFetch = globalThis.fetch;
+    config.billing.provider = 'stripe';
+    config.billing.stripeSecretKey = 'sk_test_123';
+    config.billing.stripeWebhookSecret = 'whsec_test_456';
+    let stripeBody = '';
+    globalThis.fetch = (async (url: any, init?: any) => {
+      if (String(url).includes('api.stripe.com')) {
+        stripeBody = String(init?.body || '');
+        return new Response(JSON.stringify({ id: 'cs_test_123', url: 'https://checkout.stripe.com/c/pay/cs_test_123' }), {
+          status: 200, headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return originalFetch(url, init);
+    }) as never;
+    try {
+      const sub = await orgA.post('/api/billing/subscription', { plan_slug: 'enterprise' });
+      expect(sub.status).toBe(200);
+      expect(sub.data.payment_provider).toBe('stripe');
+      expect(sub.data.checkout_url).toContain('checkout.stripe.com');
+      expect(stripeBody).toContain('metadata%5Binvoice_id%5D');
+
+      const invoiceId = sub.data.invoice.id;
+      const me = await orgA.get('/api/auth/me');
+      const orgId = me.data.org.id;
+      const payload = JSON.stringify({
+        id: 'evt_test_1', type: 'checkout.session.completed',
+        data: { object: { id: 'cs_test_123', metadata: { invoice_id: invoiceId, org_id: orgId } } },
+      });
+      const t = Math.floor(Date.now() / 1000);
+      const sig = crypto.createHmac('sha256', 'whsec_test_456').update(`${t}.${payload}`).digest('hex');
+      const bad = await fetch(`${base}/api/billing/webhooks/stripe`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'stripe-signature': `t=${t},v1=deadbeef` }, body: payload,
+      });
+      expect(bad.status).toBe(400);
+      const ok = await fetch(`${base}/api/billing/webhooks/stripe`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'stripe-signature': `t=${t},v1=${sig}` }, body: payload,
+      });
+      expect(ok.status).toBe(200);
+      const invs = await orgA.get('/api/billing/invoices');
+      expect(invs.data.items.find((i: any) => i.id === invoiceId)?.status).toBe('paid');
+    } finally {
+      globalThis.fetch = originalFetch;
+      config.billing.provider = 'manual';
+      config.billing.stripeSecretKey = '';
+      config.billing.stripeWebhookSecret = '';
+    }
+  });
+});

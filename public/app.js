@@ -4,7 +4,7 @@
 /* =============== i18n =============== */
 const I18N = {
   en: {
-    email: 'Email', password: 'Password', fullName: 'Full name', orgName: 'Organization name', signIn: 'Sign in', createAccount: 'Create account', signOut: 'Sign out',
+    email: 'Email', password: 'Password', fullName: 'Full name', orgName: 'Organization name', signIn: 'Sign in', createAccount: 'Create account', signOut: 'Sign out', forgotPassword: 'Forgot password?', sendResetLink: 'Send reset link', backToSignIn: 'Back to sign in', newPassword: 'New password', resetPassword: 'Reset password', forgotHint: 'Enter your account email and we will send you a reset link (valid for one hour).', resetHint: 'Choose a new password (10+ characters including a digit). All previous sessions will be revoked.',
     trialHint: 'Includes a free 14-day Starter trial. No card required.',
     tagline: 'Your Business. Your Digital Workforce.',
     brandTag: 'Digital Workforce',
@@ -18,7 +18,7 @@ const I18N = {
     sub_dashboard: 'Your business at a glance', sub_crm: 'Enterprise business management', sub_store: 'Ready-to-work AI digital employees', sub_studio: 'Create and configure your own AI employees', sub_workforce: 'Operational control center for your digital employees', sub_automation: 'Event, schedule and lifecycle workflows', sub_connect: 'Channels and business integrations', sub_analytics: 'Performance insights', sub_billing: 'Plans, subscriptions, invoices and usage', sub_settings: 'Organization, team and preferences', sub_admin: 'Platform operations and governance',
   },
   ar: {
-    email: 'البريد الإلكتروني', password: 'كلمة المرور', fullName: 'الاسم الكامل', orgName: 'اسم المؤسسة', signIn: 'تسجيل الدخول', createAccount: 'إنشاء حساب', signOut: 'تسجيل الخروج',
+    email: 'البريد الإلكتروني', password: 'كلمة المرور', fullName: 'الاسم الكامل', orgName: 'اسم المؤسسة', signIn: 'تسجيل الدخول', createAccount: 'إنشاء حساب', signOut: 'تسجيل الخروج', forgotPassword: 'نسيت كلمة المرور؟', sendResetLink: 'إرسال رابط الاستعادة', backToSignIn: 'العودة لتسجيل الدخول', newPassword: 'كلمة المرور الجديدة', resetPassword: 'إعادة تعيين كلمة المرور', forgotHint: 'أدخل بريد حسابك وسنرسل لك رابط استعادة (صالح لساعة واحدة).', resetHint: 'اختر كلمة مرور جديدة (10 أحرف على الأقل تتضمن رقماً). سيتم إبطال كل الجلسات السابقة.',
     trialHint: 'يشمل تجربة مجانية لمدة 14 يوماً لخطة البداية. لا حاجة لبطاقة.',
     tagline: 'عملك. قوتك العاملة الرقمية.',
     brandTag: 'القوة العاملة الرقمية',
@@ -853,7 +853,10 @@ async function viewConnect(v) {
           <label><span>${esc(isAr() ? 'الاسم' : 'Name')}</span><input id="inName" placeholder="Support WhatsApp"></label>
           <label><span>Phone Number ID (WhatsApp)</span><input id="inPhone"></label>
           <label><span>Telegram Bot Token</span><input id="inBotToken" type="password" autocomplete="off" placeholder="123456:ABC-DEF..."></label>
-          <label><span>${esc(isAr() ? 'سر Webhook (Telegram)' : 'Webhook secret (Telegram)')}</span><input id="inWhSecret" type="password" autocomplete="off"></label>
+          <label><span>${esc(isAr() ? 'سر Webhook (Telegram) / توقيع Webhook الصادر' : 'Webhook secret (Telegram) / outbound webhook signing secret')}</span><input id="inWhSecret" type="password" autocomplete="off"></label>
+          <label><span>Page ID (Messenger / Instagram)</span><input id="inPageId"></label>
+          <label><span>Meta Page Access Token</span><input id="inPageToken" type="password" autocomplete="off" placeholder="EAAC..."></label>
+          <label><span>${esc(isAr() ? 'رابط Webhook الصادر (Generic Webhook)' : 'Outbound webhook URL (Generic Webhook)')}</span><input id="inWebhookUrl" placeholder="https://your-system.example/hooks/enjaz"></label>
           <label><span>${esc(isAr() ? 'الموظف المُسند' : 'Assigned employee')}</span><select id="inAgent">${agentOptions(agents)}</select></label>
           <button class="btn primary" id="inCreate" type="button">＋ ${esc(isAr() ? 'إضافة التكامل' : 'Add integration')}</button>
         </div>
@@ -868,8 +871,12 @@ async function viewConnect(v) {
     if ($('#inPhone').value.trim()) config.phone_number_id = $('#inPhone').value.trim();
     if ($('#inAgent').value) config.agent_id = $('#inAgent').value;
     if ($('#inWhSecret').value.trim()) config.webhook_secret = $('#inWhSecret').value.trim();
+    if ($('#inPageId').value.trim()) config.page_id = $('#inPageId').value.trim();
+    if ($('#inWebhookUrl').value.trim()) config.url = $('#inWebhookUrl').value.trim();
     const credentials = {};
     if ($('#inBotToken').value.trim()) credentials.bot_token = $('#inBotToken').value.trim();
+    if ($('#inPageToken').value.trim()) credentials.page_access_token = $('#inPageToken').value.trim();
+    if (type === 'webhook' && $('#inWhSecret').value.trim()) credentials.signing_secret = $('#inWhSecret').value.trim();
     try {
       await api('/api/connect/integrations', { method: 'POST', body: { type, name, config, credentials } });
       toast(t('saved'), 'ok'); render();
@@ -882,11 +889,22 @@ async function viewConnect(v) {
       ${fld(isAr() ? 'الاسم' : 'Name', inp('name', item.name))}
       ${fld('Phone Number ID', inp('phone_number_id', (item.config || {}).phone_number_id || ''))}
       ${fld(isAr() ? 'الموظف المُسند' : 'Assigned employee ID', inp('agent_id', (item.config || {}).agent_id || ''))}
-      ${fld(isAr() ? 'توكن بوت تيليغرام (اتركه فارغاً للإبقاء على الحالي)' : 'Telegram bot token (blank = keep current)', inp('bot_token', '', 'password'))}`,
+      ${fld('Page ID', inp('page_id', (item.config || {}).page_id || ''))}
+      ${fld(isAr() ? 'رابط Webhook الصادر' : 'Outbound webhook URL', inp('url', (item.config || {}).url || ''))}
+      ${fld(isAr() ? 'سر/توقيع Webhook' : 'Webhook secret/signing secret', inp('webhook_secret', (item.config || {}).webhook_secret || '', 'password'))}
+      ${fld(isAr() ? 'توكن بوت تيليغرام (اتركه فارغاً للإبقاء على الحالي)' : 'Telegram bot token (blank = keep current)', inp('bot_token', '', 'password'))}
+      ${fld(isAr() ? 'توكن صفحة Meta (اتركه فارغاً للإبقاء على الحالي)' : 'Meta page token (blank = keep current)', inp('page_access_token', '', 'password'))}
+      ${fld(isAr() ? 'سر توقيع Webhook الصادر (اتركه فارغاً للإبقاء)' : 'Outbound signing secret (blank = keep)', inp('signing_secret', '', 'password'))}`,
       async (fd) => {
-        const body = { name: fd.get('name'), config: { phone_number_id: fd.get('phone_number_id'), agent_id: fd.get('agent_id') } };
+        const body = { name: fd.get('name'), config: { phone_number_id: fd.get('phone_number_id'), agent_id: fd.get('agent_id'), page_id: fd.get('page_id'), url: fd.get('url'), webhook_secret: fd.get('webhook_secret') } };
+        const credentials = {};
         const bt = String(fd.get('bot_token') || '').trim();
-        if (bt) body.credentials = { bot_token: bt };
+        if (bt) credentials.bot_token = bt;
+        const pt = String(fd.get('page_access_token') || '').trim();
+        if (pt) credentials.page_access_token = pt;
+        const ss = String(fd.get('signing_secret') || '').trim();
+        if (ss) credentials.signing_secret = ss;
+        if (Object.keys(credentials).length) body.credentials = credentials;
         await api(`/api/connect/integrations/${item.id}`, { method: 'PATCH', body });
         toast(t('saved'), 'ok'); render();
       });
@@ -955,6 +973,11 @@ async function viewBilling(v) {
   $$('[data-plan]', v).forEach((b) => b.onclick = async () => {
     try {
       const r = await api('/api/billing/subscription', { method: 'POST', body: { plan_slug: b.dataset.plan } });
+      if (r.checkout_url) {
+        toast(isAr() ? 'جارٍ تحويلك لإتمام الدفع عبر Stripe…' : 'Redirecting to secure Stripe checkout…', 'ok');
+        window.location.href = r.checkout_url;
+        return;
+      }
       toast(isAr() ? 'تم تحديث الاشتراك وإصدار فاتورة' : 'Subscription updated, invoice issued', 'ok');
       render();
     } catch (e) { toast(e.message, 'err'); }
@@ -1154,8 +1177,11 @@ function showAuth() {
 /* =============== wiring =============== */
 document.addEventListener('DOMContentLoaded', async () => {
   applyTheme(); applyLocale();
-  $('#tabLogin').onclick = () => { $('#tabLogin').classList.add('active'); $('#tabRegister').classList.remove('active'); $('#loginForm').classList.remove('hidden'); $('#registerForm').classList.add('hidden'); };
-  $('#tabRegister').onclick = () => { $('#tabRegister').classList.add('active'); $('#tabLogin').classList.remove('active'); $('#registerForm').classList.remove('hidden'); $('#loginForm').classList.add('hidden'); };
+  const showAuthForm = (id) => { ['loginForm', 'registerForm', 'forgotForm', 'resetForm'].forEach((f) => $('#' + f).classList.toggle('hidden', f !== id)); };
+  $('#tabLogin').onclick = () => { $('#tabLogin').classList.add('active'); $('#tabRegister').classList.remove('active'); showAuthForm('loginForm'); };
+  $('#tabRegister').onclick = () => { $('#tabRegister').classList.add('active'); $('#tabLogin').classList.remove('active'); showAuthForm('registerForm'); };
+  $('#forgotBtn').onclick = () => showAuthForm('forgotForm');
+  $$('.auth-back').forEach((b) => b.onclick = () => { $('#tabLogin').classList.add('active'); $('#tabRegister').classList.remove('active'); showAuthForm('loginForm'); });
   $('#authLocaleBtn').onclick = () => setLocale(isAr() ? 'en' : 'ar');
   $('#authThemeBtn').onclick = () => { state.theme = state.theme === 'dark' ? 'light' : 'dark'; applyTheme(); };
   $('#localeBtn').onclick = () => setLocale(isAr() ? 'en' : 'ar');
@@ -1177,9 +1203,33 @@ document.addEventListener('DOMContentLoaded', async () => {
       await bootApp(); toast(isAr() ? 'مرحباً بك في ENJAZ FORCE' : 'Welcome to ENJAZ FORCE', 'ok');
     } catch (err) { $('#registerError').textContent = err.message; }
   };
-  try {
-    const me = await api('/api/auth/me');
-    if (me && me.user) { await bootApp(); return; }
-  } catch (e) { /* unauthenticated */ }
+  $('#forgotForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      await api('/api/auth/forgot-password', { method: 'POST', body: { email: fd.get('email') } });
+      $('#forgotMsg').textContent = isAr() ? 'إذا وُجد حساب بهذا البريد، أُرسل رابط الاستعادة الآن. تحقق من بريدك (ومن مجلد الرسائل غير المرغوبة).' : 'If an account exists for this email, a reset link was just sent. Check your inbox (and spam folder).';
+    } catch (err) { $('#forgotMsg').textContent = err.message; }
+  };
+  $('#resetForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      await api('/api/auth/reset-password', { method: 'POST', body: { token: $('#resetToken').value, new_password: fd.get('new_password') } });
+      history.replaceState(null, '', location.pathname + location.search);
+      showAuthForm('loginForm');
+      toast(isAr() ? 'تم تحديث كلمة المرور — سجّل دخولك بها' : 'Password updated — sign in with it', 'ok');
+    } catch (err) { $('#resetError').textContent = err.message; }
+  };
+  const resetMatch = location.hash.match(/reset=([^&]+)/);
+  if (resetMatch) {
+    $('#resetToken').value = decodeURIComponent(resetMatch[1]);
+    showAuthForm('resetForm');
+  } else {
+    try {
+      const me = await api('/api/auth/me');
+      if (me && me.user) { await bootApp(); return; }
+    } catch (e) { /* unauthenticated */ }
+  }
   showAuth();
 });

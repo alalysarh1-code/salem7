@@ -320,6 +320,13 @@ CREATE TABLE IF NOT EXISTS login_attempts (
   locked_until INTEGER, updated_at INTEGER NOT NULL,
   PRIMARY KEY(email, ip)
 );
+CREATE TABLE IF NOT EXISTS password_resets (
+  id TEXT PRIMARY KEY, user_id TEXT NOT NULL, email TEXT NOT NULL,
+  token_hash TEXT NOT NULL, expires_at INTEGER NOT NULL, used_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_pwreset_hash ON password_resets(token_hash);
+CREATE INDEX IF NOT EXISTS idx_pwreset_user ON password_resets(user_id);
 `;
 }
 
@@ -327,10 +334,11 @@ CREATE TABLE IF NOT EXISTS login_attempts (
  * v1: baseline schema (schemaSql above, applied via IF NOT EXISTS).
  * v2: token_version (session revocation), approvals.expires_at,
  *     executions.provider/model, login_attempts lockout table.
+ * v3: password_resets table (hashed, expiring, single-use reset tokens).
  * Additive column changes are guarded by PRAGMA table_info so re-runs and
  * upgrades of existing databases are safe. A failing migration aborts boot
  * instead of leaving a half-migrated schema silently in place. */
-export const CURRENT_SCHEMA_VERSION = 2;
+export const CURRENT_SCHEMA_VERSION = 3;
 
 function columnExists(db: DatabaseSyncType, table: string, column: string): boolean {
   const rows = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
@@ -363,6 +371,16 @@ export function applyMigrations(db: DatabaseSyncType): number {
     addColumnIfMissing(db, 'agent_executions', 'model', 'TEXT');
     db.exec('CREATE TABLE IF NOT EXISTS login_attempts (email TEXT NOT NULL, ip TEXT NOT NULL, failures INTEGER NOT NULL DEFAULT 0, locked_until INTEGER, updated_at INTEGER NOT NULL, PRIMARY KEY(email, ip))');
     record(2, 'session-revocation-approvals-expiry-lockout');
+  }
+  if (applied < 3) {
+    db.exec(`CREATE TABLE IF NOT EXISTS password_resets (
+      id TEXT PRIMARY KEY, user_id TEXT NOT NULL, email TEXT NOT NULL,
+      token_hash TEXT NOT NULL, expires_at INTEGER NOT NULL, used_at INTEGER,
+      created_at INTEGER NOT NULL
+    )`);
+    db.exec('CREATE INDEX IF NOT EXISTS idx_pwreset_hash ON password_resets(token_hash)');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_pwreset_user ON password_resets(user_id)');
+    record(3, 'password-resets');
   }
   return getMigrationVersion(db);
 }

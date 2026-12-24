@@ -111,6 +111,11 @@ export function getInvitationByToken(token: string): { id: string; org_id: strin
     | undefined;
 }
 
+export function countPendingInvitations(orgId: string): number {
+  const r = getDb().prepare('SELECT COUNT(*) AS c FROM invitations WHERE org_id = ? AND used_at IS NULL AND expires_at > ?').get(orgId, now()) as { c: number };
+  return r.c;
+}
+
 export function markInvitationUsed(token: string): void {
   getDb().prepare('UPDATE invitations SET used_at = ? WHERE token = ?').run(now(), token);
 }
