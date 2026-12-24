@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ENJAZ FORCE — AI Digital Workforce Platform</title>
+  <meta name="description" content="ENJAZ FORCE — Your Business. Your Digital Workforce. AI digital employees, enterprise CRM, automation and integrations." />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b1220'/%3E%3Cpath d='M18 14h28v9H28v7h15v9H28v11H18z' fill='%232dd4bf'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- ============ AUTH VIEW ============ -->
+  <div id="authView" class="auth-wrap">
+    <div class="auth-brand">
+      <div class="logo-mark big">E</div>
+      <h1>ENJAZ FORCE</h1>
+      <p class="tagline" id="authTagline">Your Business. Your Digital Workforce.</p>
+      <ul class="auth-points" id="authPoints"></ul>
+      <div class="auth-demo" id="authDemo"></div>
+    </div>
+    <div class="auth-card">
+      <div class="auth-tabs">
+        <button id="tabLogin" class="tab active" type="button">Sign in</button>
+        <button id="tabRegister" class="tab" type="button">Create account</button>
+      </div>
+      <form id="loginForm" class="auth-form">
+        <label><span data-i18n="email">Email</span><input name="email" type="email" required autocomplete="email" /></label>
+        <label><span data-i18n="password">Password</span><input name="password" type="password" required autocomplete="current-password" /></label>
+        <button class="btn primary block" type="submit" data-i18n="signIn">Sign in</button>
+        <p class="form-error" id="loginError"></p>
+      </form>
+      <form id="registerForm" class="auth-form hidden">
+        <label><span data-i18n="fullName">Full name</span><input name="name" required autocomplete="name" /></label>
+        <label><span data-i18n="email">Email</span><input name="email" type="email" required autocomplete="email" /></label>
+        <label><span data-i18n="password">Password</span><input name="password" type="password" required minlength="8" autocomplete="new-password" /></label>
+        <label><span data-i18n="orgName">Organization name</span><input name="orgName" required /></label>
+        <button class="btn primary block" type="submit" data-i18n="createAccount">Create account</button>
+        <p class="hint" data-i18n="trialHint">Includes a free 14-day Starter trial. No card required.</p>
+        <p class="form-error" id="registerError"></p>
+      </form>
+      <div class="auth-foot">
+        <button class="btn ghost sm" id="authLocaleBtn" type="button">العربية</button>
+        <button class="btn ghost sm" id="authThemeBtn" type="button">☀/☾</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ APP VIEW ============ -->
+  <div id="appView" class="app-wrap hidden">
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="logo-mark">E</div>
+        <div>
+          <strong>ENJAZ FORCE</strong>
+          <small id="brandTag">Digital Workforce</small>
+        </div>
+      </div>
+      <nav class="nav" id="mainNav"></nav>
+      <div class="side-foot">
+        <div class="user-chip">
+          <div class="avatar" id="userAvatar">U</div>
+          <div class="user-meta"><strong id="userName">—</strong><small id="userEmail">—</small></div>
+        </div>
+        <button class="btn ghost sm block" id="logoutBtn" type="button" data-i18n="signOut">Sign out</button>
+      </div>
+    </aside>
+
+    <div class="main-col">
+      <header class="topbar">
+        <button class="btn ghost sm only-mobile" id="menuBtn" type="button">☰</button>
+        <div class="topbar-title">
+          <h2 id="pageTitle">Dashboard</h2>
+          <small id="pageSub"></small>
+        </div>
+        <div class="topbar-actions">
+          <select id="orgSelect" class="select sm"></select>
+          <button class="btn ghost sm" id="localeBtn" type="button">العربية</button>
+          <button class="btn ghost sm" id="themeBtn" type="button">☀/☾</button>
+        </div>
+      </header>
+      <main id="view" class="view"></main>
+    </div>
+  </div>
+
+  <div id="modalRoot"></div>
+  <div id="toastRoot" class="toast-root"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

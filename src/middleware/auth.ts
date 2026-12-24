@@ -1,0 +1,53 @@
+import type { Request, Response, NextFunction } from 'express';
+import { verifySession } from '../core/auth.js';
+import { parseCookies } from '../core/api.js';
+import { getUserById } from '../models/users.js';
+import { getOrgById, getMembership, listUserOrgs } from '../models/orgs.js';
+import { isLocale, type Locale } from '../core/i18n.js';
+import type { AppRequest } from '../core/types.js';
+
+/**
+ * Resolves the authenticated user and the active organization (tenant) from
+ * the session cookie. Every subsequent handler relies on req.org for
+ * tenant-scoped data access. If no org cookie is set but the user belongs to
+ * at least one org, the first membership is selected automatically.
+ */
+export async function contextMiddleware(req: Request, _res: Response, next: NextFunction): Promise<void> {
+  const r = req as AppRequest;
+  const cookies = parseCookies(req);
+  const token = cookies['enf_session'];
+  r.locale = isLocale(cookies['enf_locale']) ? cookies['enf_locale'] : 'en';
+
+  if (token) {
+    const payload = verifySession(token);
+    if (payload) {
+      const user = getUserById(payload.sub);
+      if (user) {
+        r.user = user;
+        r.locale = isLocale(user.locale) ? user.locale : r.locale;
+        if (cookies['enf_locale'] && isLocale(cookies['enf_locale'])) r.locale = cookies['enf_locale'];
+
+        const orgId = cookies['enf_org'];
+        if (orgId) {
+          const org = getOrgById(orgId);
+          const membership = org ? getMembership(orgId, user.id) : undefined;
+          if (org && membership) {
+            r.org = org;
+            r.membership = membership;
+            if (isLocale(org.locale)) r.locale = cookies['enf_locale'] ? r.locale : org.locale;
+          }
+        }
+        // If still no org context but the user has orgs, attach the first.
+        if (!r.org) {
+          const orgs = listUserOrgs(user.id);
+          if (orgs.length) {
+            const org = getOrgById(orgs[0].id)!;
+            r.org = org;
+            r.membership = getMembership(org.id, user.id);
+          }
+        }
+      }
+    }
+  }
+  next();
+}

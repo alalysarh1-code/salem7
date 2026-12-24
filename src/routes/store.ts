@@ -1,0 +1,103 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { asyncHandler, requireUser, requireOrg, requireCap, json } from '../core/api.js';
+import { badRequest, notFound } from '../core/errors.js';
+import { listTemplates, getTemplateBySlug, listReviews, addReview, createInstalledAgent, listInstalledAgents } from '../models/agents.js';
+import { createAgentSubscription, createInvoice, recordBillingEvent } from '../models/platform.js';
+import { recordAudit } from '../models/audit.js';
+import { jsonGet } from '../core/util.js';
+
+export const storeRouter = Router();
+
+function presentTemplate(t: Record<string, unknown>) {
+  return {
+    ...t,
+    responsibilities: jsonGet(t.responsibilities, []),
+    policies: jsonGet(t.policies, []),
+    tools: jsonGet(t.tools, []),
+    integrations: jsonGet(t.integrations, []),
+    permissions: jsonGet(t.permissions, []),
+    knowledge_sources: jsonGet(t.knowledge_sources, []),
+    memory_config: jsonGet(t.memory_config, {}),
+    pricing: jsonGet(t.pricing, []),
+  };
+}
+
+storeRouter.get('/templates', asyncHandler(async (req, res) => {
+  const q = req.query as Record<string, string>;
+  const items = listTemplates({
+    category: q.category || undefined,
+    sector: q.sector || undefined,
+    search: q.search || undefined,
+    status: 'published',
+  }).map((t) => presentTemplate(t as unknown as Record<string, unknown>));
+  json(res, 200, { items, total: items.length });
+}));
+
+storeRouter.get('/templates/:slug', asyncHandler(async (req, res) => {
+  const t = getTemplateBySlug(req.params.slug);
+  if (!t || t.status !== 'published') throw notFound('Employee template not found');
+  json(res, 200, { template: presentTemplate(t as unknown as Record<string, unknown>), reviews: listReviews(t.id) });
+}));
+
+const reviewSchema = z.object({ rating: z.number().int().min(1).max(5), title: z.string().max(160).optional(), comment: z.string().max(1000).optional() });
+storeRouter.post('/templates/:slug/reviews', requireUser, requireOrg, asyncHandler(async (req, res) => {
+  const t = getTemplateBySlug(req.params.slug);
+  if (!t) throw notFound('Employee template not found');
+  const parsed = reviewSchema.safeParse(req.body);
+  if (!parsed.success) throw badRequest('A rating between 1 and 5 is required');
+  addReview(t.id, req.user!.id, req.org!.id, parsed.data.rating, parsed.data.title ?? '', parsed.data.comment ?? '');
+  json(res, 201, { ok: true });
+}));
+
+const installSchema = z.object({
+  name: z.string().min(1).max(120).optional(),
+  monthly_budget: z.number().min(0).optional(),
+  plan: z.string().max(40).optional(),
+});
+storeRouter.post('/templates/:slug/install', requireUser, requireOrg, requireCap('manage_agents'), asyncHandler(async (req, res) => {
+  const t = getTemplateBySlug(req.params.slug);
+  if (!t || t.status !== 'published') throw notFound('Employee template not found');
+  const parsed = installSchema.safeParse(req.body ?? {});
+  const body = parsed.success ? parsed.data : {};
+  const agent = createInstalledAgent(req.org!.id, {
+    template_id: t.id,
+    name: body.name || `${t.name} — ${req.org!.name}`,
+    status: 'draft',
+    config: jsonSetObj({ source_template: t.slug, language: req.locale, requireApprovalsForSensitive: true }),
+    knowledge: '[]',
+    permissions: String(t.permissions || '[]'),
+    tool_overrides: String(t.tools || '[]'),
+    version: t.version,
+    monthly_budget: body.monthly_budget ?? 0,
+    created_by: req.user!.id,
+  });
+  const planName = body.plan || 'starter';
+  createAgentSubscription(req.org!.id, agent.id, planName, Date.now() + 30 * 24 * 60 * 60 * 1000);
+  const pricing = jsonGet<Array<{ plan: string; price_monthly: number; currency: string }>>(t.pricing, []);
+  const tier = pricing.find((p) => p.plan === planName) || pricing[0];
+  if (tier) {
+    createInvoice(req.org!.id, `EMP-${Date.now().toString(36).toUpperCase()}`, tier.price_monthly, tier.currency || 'USD',
+      [{ type: 'agent_subscription', agent_id: agent.id, template: t.slug, plan: tier.plan }], 'draft');
+    recordBillingEvent(req.org!.id, 'agent_subscription_created', tier.price_monthly, tier.currency || 'USD', { agentId: agent.id, plan: tier.plan });
+  }
+  recordAudit({ orgId: req.org!.id, userId: req.user!.id, action: 'agent.installed', entity: 'installed_agent', entityId: agent.id, meta: { template: t.slug } });
+  json(res, 201, { agent: presentAgent(agent as unknown as Record<string, unknown>) });
+}));
+
+function jsonSetObj(v: unknown): string { return JSON.stringify(v); }
+
+export function presentAgent(a: Record<string, unknown>) {
+  return {
+    ...a,
+    config: jsonGet(a.config, {}),
+    knowledge: jsonGet(a.knowledge, []),
+    permissions: jsonGet(a.permissions, []),
+    tool_overrides: jsonGet(a.tool_overrides, []),
+  };
+}
+
+storeRouter.get('/installed', requireUser, requireOrg, asyncHandler(async (req, res) => {
+  const items = listInstalledAgents(req.org!.id).map((a) => presentAgent(a as unknown as Record<string, unknown>));
+  json(res, 200, { items });
+}));
