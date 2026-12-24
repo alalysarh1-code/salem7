@@ -1,7 +1,61 @@
 import type { Request, Response, NextFunction } from 'express';
+import crypto from 'node:crypto';
 import { getDb } from './db.js';
-import { uid, now } from './util.js';
+import { uid, now, jsonGet, jsonSet } from './util.js';
 import { tooMany } from './errors.js';
+import { config } from './config.js';
+
+/* ---------------- Credential encryption at rest (AES-256-GCM) ----------------
+ * Integration credentials are stored encrypted (`enc:v1:<iv>.<tag>.<cipher>`
+ * base64url) so a database dump never exposes provider tokens. The key is
+ * ENCRYPTION_KEY when set, otherwise derived from SESSION_SECRET (which
+ * production already requires to be a strong random secret). Legacy
+ * plaintext JSON values are still readable (fallback) and are re-encrypted
+ * on the next write. */
+
+const ENC_PREFIX = 'enc:v1:';
+
+function encryptionKey(): Buffer {
+  const material = config.encryptionKey || config.sessionSecret || 'enjaz-dev-fallback';
+  return crypto.createHash('sha256').update(material).digest();
+}
+
+export function encryptSecretText(plain: string): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', encryptionKey(), iv);
+  const enc = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return ENC_PREFIX + [iv, tag, enc].map((b) => b.toString('base64url')).join('.');
+}
+
+export function decryptSecretText(stored: string): string {
+  if (!stored.startsWith(ENC_PREFIX)) return stored;
+  try {
+    const [ivB, tagB, encB] = stored.slice(ENC_PREFIX.length).split('.');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', encryptionKey(), Buffer.from(ivB, 'base64url'));
+    decipher.setAuthTag(Buffer.from(tagB, 'base64url'));
+    return Buffer.concat([decipher.update(Buffer.from(encB, 'base64url')), decipher.final()]).toString('utf8');
+  } catch {
+    return '';
+  }
+}
+
+/** Encrypt a credentials object for storage; empty objects stay '{}'. */
+export function encryptCredentialsJson(value: unknown): string {
+  const obj = (value && typeof value === 'object' && !Array.isArray(value)) ? value as Record<string, unknown> : {};
+  if (!Object.keys(obj).length) return '{}';
+  return encryptSecretText(jsonSet(obj));
+}
+
+/** Read a stored credentials value back into an object (decrypting if needed). */
+export function decryptCredentialsJson(stored: unknown): Record<string, unknown> {
+  if (typeof stored !== 'string' || !stored) return {};
+  if (stored.startsWith(ENC_PREFIX)) {
+    const plain = decryptSecretText(stored);
+    return plain ? jsonGet<Record<string, unknown>>(plain, {}) : {};
+  }
+  return jsonGet<Record<string, unknown>>(stored, {});
+}
 
 /* ---------------- Security headers (no external deps) ---------------- */
 export function securityHeaders(req: Request, res: Response, next: NextFunction): void {

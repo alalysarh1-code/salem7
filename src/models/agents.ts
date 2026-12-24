@@ -77,14 +77,27 @@ export function addReview(templateId: string, userId: string, orgId: string, rat
 }
 
 /* ================= Installed agents (tenant instances) ================= */
+export type AgentKind = 'ai_agent' | 'digital_employee';
+
 export interface InstalledAgent {
   id: string; org_id: string; template_id?: string | null; name: string; status: string;
+  /** Product distinction: internal AI agents work inside CRM; digital employees are independently deployable specialists. */
+  kind: AgentKind;
+  /** Digital employees only: 0 = operate fully independently of ENJAZ CRM. */
+  crm_connected: number;
   config: string; knowledge: string; permissions: string; tool_overrides: string; version?: string | null;
   monthly_budget: number; used_budget: number; created_by?: string | null; created_at: number; activated_at?: number | null;
 }
 
-export function listInstalledAgents(orgId: string): InstalledAgent[] {
+export function listInstalledAgents(orgId: string, kind?: AgentKind): InstalledAgent[] {
+  if (kind) {
+    return getDb().prepare('SELECT * FROM installed_agents WHERE org_id = ? AND kind = ? ORDER BY created_at DESC').all(orgId, kind) as unknown as InstalledAgent[];
+  }
   return getDb().prepare('SELECT * FROM installed_agents WHERE org_id = ? ORDER BY created_at DESC').all(orgId) as unknown as InstalledAgent[];
+}
+
+export function listAgentVersions(orgId: string, agentId: string): Array<Record<string, unknown>> {
+  return getDb().prepare('SELECT * FROM agent_versions WHERE org_id = ? AND agent_id = ? ORDER BY created_at DESC').all(orgId, agentId) as Array<Record<string, unknown>>;
 }
 export function getInstalledAgent(orgId: string, id: string): InstalledAgent | undefined {
   return getDb().prepare('SELECT * FROM installed_agents WHERE org_id = ? AND id = ?').get(orgId, id) as unknown as InstalledAgent | undefined;
@@ -93,9 +106,10 @@ export function createInstalledAgent(orgId: string, data: Partial<InstalledAgent
   const db = getDb();
   const row: Record<string, unknown> = {
     id: uid('agt'), org_id: orgId, template_id: data.template_id ?? null, name: data.name,
+    kind: data.kind ?? 'digital_employee', crm_connected: data.crm_connected ?? 1,
     status: data.status ?? 'draft', config: data.config ?? '{}', knowledge: data.knowledge ?? '[]',
     permissions: data.permissions ?? '[]', tool_overrides: data.tool_overrides ?? '[]',
-    version: data.version ?? null, monthly_budget: data.monthly_budget ?? 0, used_budget: 0,
+    version: data.version ?? 'v1', monthly_budget: data.monthly_budget ?? 0, used_budget: 0,
     created_by: data.created_by ?? null, created_at: now(), activated_at: null,
   };
   const cols = Object.keys(row);
@@ -107,6 +121,19 @@ export function updateInstalledAgent(orgId: string, id: string, patch: Partial<I
   const db = getDb();
   const existing = getInstalledAgent(orgId, id);
   if (!existing) return undefined;
+  // Configuration versioning: snapshot the previous definition before a
+  // meaningful change (config, permissions, tools, knowledge, template).
+  const CONFIG_FIELDS = ['config', 'permissions', 'tool_overrides', 'knowledge', 'template_id'] as const;
+  const configChanged = CONFIG_FIELDS.some((f) => patch[f] !== undefined && String(patch[f]) !== String(existing[f] ?? ''));
+  if (configChanged) {
+    const snapshot = { ...(existing as unknown as Record<string, unknown>) };
+    delete snapshot.used_budget;
+    db.prepare('INSERT INTO agent_versions (id, org_id, agent_id, version, snapshot, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(uid('agv'), orgId, id, existing.version ?? null, JSON.stringify(snapshot), now());
+    const match = /^v(\d+)$/.exec(existing.version || '');
+    const next = (match ? Number(match[1]) : 1) + 1;
+    patch = { ...patch, version: `v${next}` };
+  }
   const merged: Record<string, unknown> = { ...(existing as unknown as Record<string, unknown>), ...patch, id, org_id: orgId };
   const cols = Object.keys(merged).filter((c) => c !== 'id' && c !== 'org_id');
   db.prepare(`UPDATE installed_agents SET ${cols.map((c) => `${c} = ?`).join(', ')} WHERE org_id = ? AND id = ?`)

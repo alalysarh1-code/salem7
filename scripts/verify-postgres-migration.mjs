@@ -28,6 +28,14 @@ try {
     "SELECT count(*)::int AS c FROM information_schema.tables WHERE table_schema='public' AND table_name='password_resets'",
   );
   if (Number(resets.rows[0].c) !== 1) throw new Error('password_resets table missing (migration v3)');
+  const v5 = await db.query(
+    "SELECT count(*)::int AS c FROM information_schema.tables WHERE table_schema='public' AND table_name='custom_objects'",
+  );
+  if (Number(v5.rows[0].c) !== 1) throw new Error('custom_objects table missing (migration v5)');
+  const v5cols = await db.query(
+    "SELECT count(*)::int AS c FROM information_schema.columns WHERE (table_name='installed_agents' AND column_name='kind') OR (table_name='workflow_runs' AND column_name='idempotency_key')",
+  );
+  if (Number(v5cols.rows[0].c) !== 2) throw new Error('v5 four-product columns missing');
   console.log('[pg] migration verified OK');
 } finally {
   await db.close();

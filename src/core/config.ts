@@ -65,6 +65,8 @@ export const config = {
     from: str('SMTP_FROM', 'ENJAZ FORCE <no-reply@enjaz.force>'),
   },
   telegram: { botToken: str('TELEGRAM_BOT_TOKEN') },
+  /** At-rest encryption key for stored credentials (falls back to a hash of SESSION_SECRET). */
+  encryptionKey: str('ENCRYPTION_KEY'),
   meta: {
     pageAccessToken: str('META_PAGE_ACCESS_TOKEN'),
     verifyToken: str('META_WEBHOOK_VERIFY_TOKEN'),

@@ -338,7 +338,7 @@ CREATE INDEX IF NOT EXISTS idx_pwreset_user ON password_resets(user_id);
  * Additive column changes are guarded by PRAGMA table_info so re-runs and
  * upgrades of existing databases are safe. A failing migration aborts boot
  * instead of leaving a half-migrated schema silently in place. */
-export const CURRENT_SCHEMA_VERSION = 4;
+export const CURRENT_SCHEMA_VERSION = 5;
 
 function columnExists(db: DatabaseSyncType, table: string, column: string): boolean {
   const rows = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
@@ -420,10 +420,54 @@ export function applyMigrations(db: DatabaseSyncType): number {
     db.exec('CREATE INDEX IF NOT EXISTS idx_apitok_org ON api_tokens(org_id)');
     record(4, 'world-class-crm-inbox-tokens');
   }
+  if (applied < 5) {
+    // Four-product architecture: agent kinds (ai_agent vs digital_employee),
+    // CRM-independence flag, workflow/agent versioning, approval-suspended
+    // run context, custom objects, and validation rules.
+    addColumnIfMissing(db, 'installed_agents', 'kind', "TEXT DEFAULT 'digital_employee'");
+    addColumnIfMissing(db, 'installed_agents', 'crm_connected', 'INTEGER DEFAULT 1');
+    addColumnIfMissing(db, 'workflows', 'version', 'INTEGER DEFAULT 1');
+    addColumnIfMissing(db, 'workflow_runs', 'idempotency_key', 'TEXT');
+    addColumnIfMissing(db, 'workflow_runs', 'context', 'TEXT');
+    db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_wfr_idem ON workflow_runs(workflow_id, idempotency_key) WHERE idempotency_key IS NOT NULL');
+    db.exec(`CREATE TABLE IF NOT EXISTS workflow_versions (
+      id TEXT PRIMARY KEY, org_id TEXT NOT NULL, workflow_id TEXT NOT NULL,
+      version INTEGER NOT NULL, trigger TEXT DEFAULT '{}', steps TEXT DEFAULT '[]',
+      status TEXT DEFAULT 'draft', created_at INTEGER NOT NULL
+    )`);
+    db.exec('CREATE INDEX IF NOT EXISTS idx_wv_org ON workflow_versions(org_id)');
+    db.exec(`CREATE TABLE IF NOT EXISTS agent_versions (
+      id TEXT PRIMARY KEY, org_id TEXT NOT NULL, agent_id TEXT NOT NULL,
+      version TEXT, snapshot TEXT DEFAULT '{}', created_at INTEGER NOT NULL
+    )`);
+    db.exec('CREATE INDEX IF NOT EXISTS idx_av_agent ON agent_versions(agent_id)');
+    db.exec(`CREATE TABLE IF NOT EXISTS custom_objects (
+      id TEXT PRIMARY KEY, org_id TEXT NOT NULL, slug TEXT NOT NULL,
+      label TEXT NOT NULL, label_ar TEXT, fields TEXT DEFAULT '[]', icon TEXT,
+      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+      UNIQUE(org_id, slug)
+    )`);
+    db.exec('CREATE INDEX IF NOT EXISTS idx_cos_org ON custom_objects(org_id)');
+    db.exec(`CREATE TABLE IF NOT EXISTS custom_object_records (
+      id TEXT PRIMARY KEY, org_id TEXT NOT NULL, object_id TEXT NOT NULL,
+      data TEXT DEFAULT '{}', owner_id TEXT,
+      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+    )`);
+    db.exec('CREATE INDEX IF NOT EXISTS idx_cor_org ON custom_object_records(org_id)');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_cor_object ON custom_object_records(object_id)');
+    db.exec(`CREATE TABLE IF NOT EXISTS validation_rules (
+      id TEXT PRIMARY KEY, org_id TEXT NOT NULL, entity TEXT NOT NULL, field TEXT NOT NULL,
+      rule TEXT NOT NULL, param TEXT, message TEXT, active INTEGER DEFAULT 1,
+      created_at INTEGER NOT NULL
+    )`);
+    db.exec('CREATE INDEX IF NOT EXISTS idx_vr_org ON validation_rules(org_id)');
+    record(5, 'four-product-architecture');
+  }
   return getMigrationVersion(db);
 }
 
 export function dbHealth(): { ok: boolean; schemaVersion: number } {
+  if (_pgMode) return { ok: true, schemaVersion: CURRENT_SCHEMA_VERSION };
   try {
     const db = getDb();
     const r = db.prepare('SELECT COUNT(*) AS c FROM users').get() as { c: number };
@@ -441,7 +485,17 @@ export function closeDb(): void {
   }
 }
 
+/** When set (postgres runtime mode), getDb() returns the pg compat facade. */
+let _pgMode = false;
+export function setPostgresMode(on: boolean): void { _pgMode = on; }
+export function isPostgresMode(): boolean { return _pgMode; }
+
 export function getDb(): DatabaseSyncType {
+  if (_pgMode) {
+    // Lazy require to avoid a static cycle (core/postgres imports core/config only).
+    const { pgCompatDb } = _require('./postgres.js') as typeof import('./postgres.js');
+    return pgCompatDb() as unknown as DatabaseSyncType;
+  }
   if (_db) return _db;
   const dbPath = config.databasePath;
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });

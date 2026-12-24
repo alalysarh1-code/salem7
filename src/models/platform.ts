@@ -1,5 +1,6 @@
 import { getDb } from '../core/db.js';
-import { uid, now, jsonSet } from '../core/util.js';
+import { uid, now, jsonSet, jsonGet } from '../core/util.js';
+import { encryptCredentialsJson, decryptCredentialsJson } from '../core/security.js';
 
 /* ================= Integrations (Connect) ================= */
 export interface Integration {
@@ -8,23 +9,41 @@ export interface Integration {
   created_at: number; updated_at: number;
 }
 
+/** Decrypt stored credentials into a plain JSON string for internal use.
+ * Every model-level read goes through here so callers keep working with
+ * plaintext JSON while the database only ever holds ciphertext. */
+function presentIntegration(row: Integration): Integration {
+  return { ...row, credentials: jsonSet(decryptCredentialsJson(row.credentials)) };
+}
+
+function normalizeCredentialsForStorage(value: unknown): string {
+  if (typeof value === 'string') {
+    if (value.startsWith('enc:v1:')) return value;
+    return encryptCredentialsJson(jsonGet<Record<string, unknown>>(value, {}));
+  }
+  return encryptCredentialsJson(value ?? {});
+}
+
 export function listIntegrations(orgId: string): Integration[] {
-  return getDb().prepare('SELECT * FROM integrations WHERE org_id = ? ORDER BY created_at DESC').all(orgId) as unknown as Integration[];
+  const rows = getDb().prepare('SELECT * FROM integrations WHERE org_id = ? ORDER BY created_at DESC').all(orgId) as unknown as Integration[];
+  return rows.map(presentIntegration);
 }
 export function getIntegration(orgId: string, id: string): Integration | undefined {
-  return getDb().prepare('SELECT * FROM integrations WHERE org_id = ? AND id = ?').get(orgId, id) as unknown as Integration | undefined;
+  const row = getDb().prepare('SELECT * FROM integrations WHERE org_id = ? AND id = ?').get(orgId, id) as unknown as Integration | undefined;
+  return row ? presentIntegration(row) : undefined;
 }
 export function createIntegration(orgId: string, data: { type: string; name: string; status?: string; config?: unknown; credentials?: unknown }): Integration {
   const id = uid('int');
   const ts = now();
   getDb().prepare('INSERT INTO integrations (id, org_id, type, name, status, config, credentials, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(id, orgId, data.type, data.name, data.status ?? 'pending', jsonSet(data.config ?? {}), jsonSet(data.credentials ?? {}), ts, ts);
+    .run(id, orgId, data.type, data.name, data.status ?? 'pending', jsonSet(data.config ?? {}), normalizeCredentialsForStorage(data.credentials), ts, ts);
   return getIntegration(orgId, id)!;
 }
 export function updateIntegration(orgId: string, id: string, patch: Partial<Pick<Integration, 'name' | 'status' | 'config' | 'credentials' | 'last_sync_at'>>): Integration | undefined {
   const existing = getIntegration(orgId, id);
   if (!existing) return undefined;
   const merged: Record<string, unknown> = { ...(existing as unknown as Record<string, unknown>), ...patch, updated_at: now() };
+  if ('credentials' in merged) merged.credentials = normalizeCredentialsForStorage(merged.credentials);
   const cols = Object.keys(merged).filter((c) => c !== 'id' && c !== 'org_id' && c !== 'created_at');
   getDb().prepare(`UPDATE integrations SET ${cols.map((c) => `${c} = ?`).join(', ')} WHERE org_id = ? AND id = ?`)
     .run(...(cols.map((c) => merged[c]) as never[]), orgId, id);
@@ -40,7 +59,7 @@ export function findWhatsAppIntegrationByPhoneId(phoneNumberId: string): Integra
   for (const r of rows) {
     try {
       const cfg = JSON.parse(r.config || '{}') as Record<string, unknown>;
-      if (cfg.phone_number_id === phoneNumberId) return r;
+      if (cfg.phone_number_id === phoneNumberId) return presentIntegration(r);
     } catch { /* ignore malformed */ }
   }
   return undefined;
@@ -52,7 +71,7 @@ export function findIntegrationByPageId(pageId: string): Integration | undefined
   for (const r of rows) {
     try {
       const cfg = JSON.parse(r.config || '{}') as Record<string, unknown>;
-      if (String(cfg.page_id || '') === pageId) return r;
+      if (String(cfg.page_id || '') === pageId) return presentIntegration(r);
     } catch { /* ignore malformed */ }
   }
   return undefined;
@@ -71,7 +90,16 @@ export function listWebhookEvents(orgId: string, limit = 50): Array<Record<strin
 /* ================= Workflows (Automation) ================= */
 export interface Workflow {
   id: string; org_id: string; name: string; description?: string | null;
-  trigger: string; steps: string; status: string; created_at: number; updated_at: number;
+  trigger: string; steps: string; status: string; version: number; created_at: number; updated_at: number;
+}
+
+export interface WorkflowVersion {
+  id: string; org_id: string; workflow_id: string; version: number;
+  trigger: string; steps: string; status: string; created_at: number;
+}
+
+export function listWorkflowVersions(orgId: string, workflowId: string): WorkflowVersion[] {
+  return getDb().prepare('SELECT * FROM workflow_versions WHERE org_id = ? AND workflow_id = ? ORDER BY version DESC').all(orgId, workflowId) as unknown as WorkflowVersion[];
 }
 export function listWorkflows(orgId: string): Workflow[] {
   return getDb().prepare('SELECT * FROM workflows WHERE org_id = ? ORDER BY created_at DESC').all(orgId) as unknown as Workflow[];
@@ -82,13 +110,24 @@ export function getWorkflow(orgId: string, id: string): Workflow | undefined {
 export function createWorkflow(orgId: string, data: { name: string; description?: string; trigger?: unknown; steps?: unknown; status?: string }): Workflow {
   const id = uid('wf');
   const ts = now();
-  getDb().prepare('INSERT INTO workflows (id, org_id, name, description, trigger, steps, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(id, orgId, data.name, data.description ?? null, jsonSet(data.trigger ?? {}), jsonSet(data.steps ?? []), data.status ?? 'draft', ts, ts);
+  getDb().prepare('INSERT INTO workflows (id, org_id, name, description, trigger, steps, status, version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(id, orgId, data.name, data.description ?? null, jsonSet(data.trigger ?? {}), jsonSet(data.steps ?? []), data.status ?? 'draft', 1, ts, ts);
   return getWorkflow(orgId, id)!;
 }
 export function updateWorkflow(orgId: string, id: string, patch: Partial<Pick<Workflow, 'name' | 'description' | 'trigger' | 'steps' | 'status'>>): Workflow | undefined {
   const existing = getWorkflow(orgId, id);
   if (!existing) return undefined;
+  // Versioning: changing trigger/steps/status snapshots the previous
+  // definition and bumps the version, so older runs stay reproducible.
+  const definitionChanged =
+    (patch.trigger !== undefined && String(patch.trigger) !== String(existing.trigger)) ||
+    (patch.steps !== undefined && String(patch.steps) !== String(existing.steps)) ||
+    (patch.status !== undefined && patch.status !== existing.status);
+  if (definitionChanged) {
+    getDb().prepare('INSERT INTO workflow_versions (id, org_id, workflow_id, version, trigger, steps, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(uid('wfv'), orgId, id, Number(existing.version || 1), existing.trigger, existing.steps, existing.status, now());
+    patch = { ...patch, version: Number(existing.version || 1) + 1 } as Partial<Pick<Workflow, 'name' | 'description' | 'trigger' | 'steps' | 'status'>>;
+  }
   const merged: Record<string, unknown> = { ...(existing as unknown as Record<string, unknown>), ...patch, updated_at: now() };
   const cols = Object.keys(merged).filter((c) => c !== 'id' && c !== 'org_id' && c !== 'created_at');
   getDb().prepare(`UPDATE workflows SET ${cols.map((c) => `${c} = ?`).join(', ')} WHERE org_id = ? AND id = ?`)
@@ -252,5 +291,6 @@ export function lastWorkflowRunAt(workflowId: string): number | null {
  * integration id in the URL is the routing key (Telegram). Never expose via
  * tenant APIs; all tenant-facing reads go through getIntegration(orgId, id). */
 export function getIntegrationById(id: string): Integration | undefined {
-  return getDb().prepare('SELECT * FROM integrations WHERE id = ?').get(id) as unknown as Integration | undefined;
+  const row = getDb().prepare('SELECT * FROM integrations WHERE id = ?').get(id) as unknown as Integration | undefined;
+  return row ? presentIntegration(row) : undefined;
 }
