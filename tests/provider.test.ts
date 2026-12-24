@@ -1,8 +1,8 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import nodemailer from 'nodemailer';
 import crypto from 'node:crypto';
-import { analyzeMessage, planForIntent, composeReply, polishWithMeta } from '../src/ai/provider.js';
-import { verifyWebhook, parseWhatsAppPayload, parseTelegramUpdate, parseMetaPayload, getAdapter, sendEmailMessage } from '../src/connect/channels.js';
+import { analyzeMessage, planForIntent, composeReply, polishWithMeta, embedText, embeddingsConfigured } from '../src/ai/provider.js';
+import { verifyWebhook, parseWhatsAppPayload, parseTelegramUpdate, parseMetaPayload, getAdapter, sendEmailMessage, verifySlackSignature, parseSlackEvent } from '../src/connect/channels.js';
 import { createStripeCheckoutSession, verifyStripeSignature } from '../src/billing/stripe.js';
 import { config, validateProductionConfig } from '../src/core/config.js';
 
@@ -319,5 +319,80 @@ describe('production config validation', () => {
       billing: { ...config.billing, provider: 'stripe', stripeSecretKey: 'sk_live_example' },
     });
     expect(okProblems.some((x) => x.field === 'STRIPE_SECRET_KEY')).toBe(false);
+  });
+});
+
+describe('slack adapter & signatures', () => {
+  it('posts to chat.postMessage with the bot token; pending without one', async () => {
+    config.slack.botToken = '';
+    const spy = vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    globalThis.fetch = spy as never;
+    const integration: any = { credentials: JSON.stringify({ bot_token: 'xoxb-test-token' }), config: '{}' };
+    const sent = await getAdapter('slack').send(integration, 'C123', 'Hello from ENJAZ');
+    expect(sent.status).toBe('sent');
+    expect(sent.delivered).toBe(true);
+    const url = String(spy.mock.calls[0][0]);
+    expect(url).toBe('https://slack.com/api/chat.postMessage');
+    const init = spy.mock.calls[0][1] as RequestInit;
+    expect((init.headers as Record<string, string>).Authorization).toBe('Bearer xoxb-test-token');
+    const body = JSON.parse(String(init.body));
+    expect(body.channel).toBe('C123');
+    expect(body.text).toBe('Hello from ENJAZ');
+    // No token anywhere → honest pending, no network call.
+    spy.mockClear();
+    const pending = await getAdapter('slack').send({ credentials: '{}', config: '{}' } as any, 'C123', 'hi');
+    expect(pending.status).toBe('pending_credentials');
+    expect(pending.delivered).toBe(false);
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('verifies v0 signatures and rejects tampering/expiry', () => {
+    const secret = 'slack-secret';
+    const ts = String(Math.floor(Date.now() / 1000));
+    const raw = '{"type":"url_verification","challenge":"x"}';
+    const sig = 'v0=' + crypto.createHmac('sha256', secret).update(`v0:${ts}:${raw}`).digest('hex');
+    expect(verifySlackSignature(secret, ts, raw, sig)).toBe(true);
+    expect(verifySlackSignature(secret, ts, raw + ' ', sig)).toBe(false);
+    expect(verifySlackSignature(secret, String(Math.floor(Date.now() / 1000) - 3600), raw, sig)).toBe(false);
+    expect(verifySlackSignature('wrong-secret', ts, raw, sig)).toBe(false);
+    expect(verifySlackSignature(secret, ts, raw, '')).toBe(false);
+  });
+
+  it('parses Slack events, strips mentions, and ignores bots', () => {
+    const msg = parseSlackEvent({ type: 'event_callback', event: { type: 'message', user: 'U1', channel: 'C1', text: 'hello there' } });
+    expect(msg).toEqual({ channel: 'C1', user: 'U1', text: 'hello there' });
+    const mention = parseSlackEvent({ type: 'event_callback', event: { type: 'app_mention', user: 'U2', channel: 'C2', text: '<@U999> status please' } });
+    expect(mention?.text).toBe('status please');
+    expect(parseSlackEvent({ type: 'event_callback', event: { type: 'message', bot_id: 'B1', user: 'U1', channel: 'C1', text: 'bot noise' } })).toBeNull();
+    expect(parseSlackEvent({ type: 'url_verification', challenge: 'x' })).toBeNull();
+    expect(parseSlackEvent(null)).toBeNull();
+  });
+});
+
+describe('embeddings provider', () => {
+  it('embeds via the OpenAI-compatible endpoint when a key is configured', async () => {
+    config.ai.openaiApiKey = 'sk-test';
+    config.ai.openaiBaseUrl = 'https://api.openai.com/v1';
+    expect(embeddingsConfigured()).toBe(true);
+    globalThis.fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      expect(String(url)).toBe('https://api.openai.com/v1/embeddings');
+      expect((init?.headers as Record<string, string>).Authorization).toBe('Bearer sk-test');
+      const body = JSON.parse(String(init?.body));
+      expect(body.model).toBe('text-embedding-3-small');
+      expect(body.input).toContain('warranty');
+      return new Response(JSON.stringify({ data: [{ embedding: [0.1, 0.2, 0.3] }] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as never;
+    await expect(embedText('warranty policy text')).resolves.toEqual([0.1, 0.2, 0.3]);
+  });
+
+  it('returns null without a key or with an SSRF-unsafe base URL', async () => {
+    config.ai.openaiApiKey = '';
+    expect(embeddingsConfigured()).toBe(false);
+    await expect(embedText('anything')).resolves.toBeNull();
+    config.ai.openaiApiKey = 'sk-test';
+    config.ai.openaiBaseUrl = 'http://127.0.0.1:11434/v1';
+    expect(embeddingsConfigured()).toBe(false);
+    await expect(embedText('anything')).resolves.toBeNull();
+    config.ai.openaiBaseUrl = 'https://api.openai.com/v1';
   });
 });

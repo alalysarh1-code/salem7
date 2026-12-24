@@ -8,7 +8,7 @@ import {
   findIntegrationByPageId, getOrgPlanLimits,
 } from '../models/platform.js';
 import { listInstalledAgents, getInstalledAgent } from '../models/agents.js';
-import { getAdapter, verifyWebhook, parseWhatsAppPayload, parseTelegramUpdate, parseMetaPayload } from '../connect/channels.js';
+import { getAdapter, verifyWebhook, parseWhatsAppPayload, parseTelegramUpdate, parseMetaPayload, parseSlackEvent, verifySlackSignature } from '../connect/channels.js';
 import { runAgentMessage } from '../ai/engine.js';
 import { config } from '../core/config.js';
 import { recordSecurityEvent, isSafeOutboundUrl } from '../core/security.js';
@@ -47,6 +47,9 @@ function computeStatus(type: string, cfg: Record<string, unknown>, credentials: 
   if (type === 'webhook') {
     const url = String(cfg.url || cfg.endpoint_url || '');
     return url && isSafeOutboundUrl(url) ? 'connected' : 'pending_credentials';
+  }
+  if (type === 'slack') {
+    return credentials.bot_token || config.slack.botToken ? 'connected' : 'pending_credentials';
   }
   return 'pending_credentials';
 }
@@ -278,6 +281,63 @@ whatsappWebhookRouter.post('/telegram/:integrationId', asyncHandler(async (req, 
   json(res, 200, { ok: true, processed });
 }));
 
+
+/* ---------------- Slack Events API webhook ----------------
+ * POST /api/webhooks/slack/:integrationId — Slack signs every request with
+ * the app signing secret (X-Slack-Signature v0 scheme over the raw body).
+ * Handles url_verification challenges and message/app_mention events,
+ * routed to the integration's assigned (or first activated) employee. */
+whatsappWebhookRouter.post('/slack/:integrationId', asyncHandler(async (req, res) => {
+  const integration = getIntegrationById(req.params.integrationId);
+  if (!integration || integration.type !== 'slack') {
+    res.status(404).json({ error: { code: 'not_found', message: 'Slack integration not found' } });
+    return;
+  }
+  const cfg = jsonGet<Record<string, unknown>>(integration.config, {});
+  const secret = config.slack.signingSecret || (typeof cfg.signing_secret === 'string' ? cfg.signing_secret : '');
+  const rawBody = (req as unknown as { rawBody?: Buffer }).rawBody?.toString('utf8') || JSON.stringify(req.body ?? {});
+  if (secret) {
+    const ts = String(req.headers['x-slack-request-timestamp'] || '');
+    const sig = String(req.headers['x-slack-signature'] || '');
+    if (!verifySlackSignature(secret, ts, rawBody, sig)) {
+      recordSecurityEvent({ orgId: integration.org_id, type: 'slack_webhook_signature_failed', severity: 'high', detail: { integrationId: integration.id } });
+      res.status(401).json({ error: { code: 'unauthorized', message: 'Invalid Slack signature' } });
+      return;
+    }
+  }
+  const payload = (req.body ?? {}) as Record<string, unknown>;
+  if (payload.type === 'url_verification' && typeof payload.challenge === 'string') {
+    json(res, 200, { challenge: payload.challenge });
+    return;
+  }
+  const msg = parseSlackEvent(payload);
+  recordWebhookEvent(integration.org_id, integration.id, 'slack.inbound', { parsed: !!msg }, 'processing');
+  if (!msg) {
+    json(res, 200, { ok: true, processed: 0 });
+    return;
+  }
+  let agentId = typeof cfg.agent_id === 'string' ? cfg.agent_id : '';
+  if (!agentId) {
+    const agents = listInstalledAgents(integration.org_id).filter((a) => a.status === 'activated');
+    agentId = agents[0]?.id || '';
+  }
+  if (!agentId) {
+    recordWebhookEvent(integration.org_id, integration.id, 'slack.inbound', { channel: msg.channel }, 'no_agent_assigned');
+    json(res, 200, { ok: true, processed: 0 });
+    return;
+  }
+  const locale = /[\u0600-\u06FF]/.test(msg.text) ? 'ar' : 'en';
+  const result = await runAgentMessage({
+    orgId: integration.org_id, agentId,
+    customerIdentifier: `slack:${msg.channel}:${msg.user}`,
+    channel: 'slack', text: msg.text, locale: locale as 'ar' | 'en',
+  });
+  if (result.ok && result.reply) {
+    const delivery = await getAdapter('slack').send(integration, msg.channel, result.reply);
+    logger.info('slack reply attempted', { orgId: integration.org_id, delivery: delivery.status });
+  }
+  json(res, 200, { ok: true, processed: 1 });
+}));
 
 /* ---------------- Messenger / Instagram webhooks (Meta) ----------------
  * GET: subscription verification (same hub.* pattern as WhatsApp; verify

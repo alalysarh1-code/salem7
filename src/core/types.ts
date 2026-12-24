@@ -39,4 +39,6 @@ export interface AppRequest extends Request {
   org?: Org;
   membership?: OrgMember;
   locale: Locale;
+  /** Set when the request authenticated with an organization API token. */
+  apiToken?: { id: string; name: string; scopes: string[] };
 }

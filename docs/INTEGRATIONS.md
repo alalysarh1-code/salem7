@@ -12,6 +12,7 @@ ENJAZ Connect is the centralized integrations layer. Every tenant connects chann
 | Telegram | **Real Bot API adapter** (send + webhook receive + optional secret-header verification) | Bot token + webhook registration (below) |
 | Facebook Messenger / Instagram | **Real Meta Send API adapter** (send + webhook receive + verification) | Page access token (per-integration or `META_PAGE_ACCESS_TOKEN`) + webhook registration |
 | Generic outbound webhook | **Real signed webhook POST** (HMAC-SHA256, SSRF-guarded URL) | Tenant URL in integration config (+ optional signing secret) |
+| Slack | **Real Bot API adapter** (`chat.postMessage`) + **signed Events API webhook** | Bot token (per-integration or `SLACK_BOT_TOKEN`) + `SLACK_SIGNING_SECRET` |
 | Email | **Real SMTP adapter** (nodemailer); sensitive sends go through human approval first | `SMTP_HOST`/`SMTP_PORT`/`SMTP_USER`/`SMTP_PASS`/`SMTP_FROM` server env |
 | Calendar / E-commerce / Accounting | Registry + config + event model | Provider credentials per system |
 
@@ -67,6 +68,16 @@ Customer → Meta webhook → integration routing (tenant + agent) → AI engine
 ## Generic outbound webhook
 
 - Set `config.url` (public http/https; loopback/private URLs are refused by the SSRF guard) and optionally `credentials.signing_secret`. Each outbound message POSTs JSON `{event:'message.outbound', integration_id, channel, to, text, ts}` with header `X-ENJAZ-Signature: sha256=<hmac>` when a secret is set. Non-2xx responses are reported as failed deliveries — never faked.
+
+## Slack
+
+- **Outbound:** `POST https://slack.com/api/chat.postMessage` with the bot token (per-integration `credentials.bot_token`, else `SLACK_BOT_TOKEN`). Without a token, delivery reports `pending_credentials`.
+- **Inbound:** `POST /api/webhooks/slack/:integrationId` — Slack Events API. Every request is verified against the signing secret (`X-Slack-Signature` v0 scheme over the raw body, 5-minute tolerance; `SLACK_SIGNING_SECRET` or per-integration `config.signing_secret`). Handles `url_verification`, and routes `message`/`app_mention` events (bot messages ignored) to the integration's assigned or first activated employee; replies go back to the originating channel.
+- Go-live: create a Slack app with chat:write + event subscriptions, install it to the workspace, set the bot token on the integration (or server env), set the signing secret, and point the app's event URL at the route above.
+
+## Organization API tokens
+
+Settings → API access tokens issues scoped bearer tokens (`enf_…`) for programmatic access: `Authorization: Bearer enf_…`. Scopes: `read` (GET only) and/or `write` (mutations). Only the SHA-256 hash is stored; the secret is shown once. Tokens never reach platform-admin endpoints and cannot mint other tokens. Revoke any time from the same settings card.
 
 ## Assigning employees to channels
 Each integration stores `config.agent_id`. If unset, the first **activated** employee in the workspace receives messages. Suspended employees never receive production traffic (Studio/test runs still work for drafts).

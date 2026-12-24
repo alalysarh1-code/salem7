@@ -338,7 +338,7 @@ CREATE INDEX IF NOT EXISTS idx_pwreset_user ON password_resets(user_id);
  * Additive column changes are guarded by PRAGMA table_info so re-runs and
  * upgrades of existing databases are safe. A failing migration aborts boot
  * instead of leaving a half-migrated schema silently in place. */
-export const CURRENT_SCHEMA_VERSION = 3;
+export const CURRENT_SCHEMA_VERSION = 4;
 
 function columnExists(db: DatabaseSyncType, table: string, column: string): boolean {
   const rows = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
@@ -381,6 +381,44 @@ export function applyMigrations(db: DatabaseSyncType): number {
     db.exec('CREATE INDEX IF NOT EXISTS idx_pwreset_hash ON password_resets(token_hash)');
     db.exec('CREATE INDEX IF NOT EXISTS idx_pwreset_user ON password_resets(user_id)');
     record(3, 'password-resets');
+  }
+  if (applied < 4) {
+    // World-class platform upgrade: campaign members, activity scheduling,
+    // lead grades, forecast categories, ticket SLAs, inbox assignment,
+    // semantic knowledge embeddings, and organization API tokens.
+    addColumnIfMissing(db, 'campaigns', 'budget', 'REAL DEFAULT 0');
+    addColumnIfMissing(db, 'campaigns', 'expected_revenue', 'REAL DEFAULT 0');
+    addColumnIfMissing(db, 'campaigns', 'actual_cost', 'REAL DEFAULT 0');
+    addColumnIfMissing(db, 'activities', 'due_at', 'INTEGER');
+    addColumnIfMissing(db, 'activities', 'done_at', 'INTEGER');
+    addColumnIfMissing(db, 'leads', 'grade', "TEXT DEFAULT 'D'");
+    addColumnIfMissing(db, 'opportunities', 'forecast_category', "TEXT DEFAULT 'pipeline'");
+    addColumnIfMissing(db, 'tickets', 'sla_due_at', 'INTEGER');
+    addColumnIfMissing(db, 'agent_threads', 'assigned_member_id', 'TEXT');
+    addColumnIfMissing(db, 'agent_threads', 'priority', "TEXT DEFAULT 'normal'");
+    addColumnIfMissing(db, 'knowledge_sources', 'embedding', 'TEXT');
+    db.exec(`CREATE TABLE IF NOT EXISTS campaign_members (
+      id TEXT PRIMARY KEY, org_id TEXT NOT NULL, campaign_id TEXT NOT NULL,
+      member_type TEXT NOT NULL, member_id TEXT NOT NULL, status TEXT DEFAULT 'sent',
+      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+      UNIQUE(campaign_id, member_type, member_id)
+    )`);
+    db.exec('CREATE INDEX IF NOT EXISTS idx_cm_org ON campaign_members(org_id)');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_cm_campaign ON campaign_members(campaign_id)');
+    db.exec(`CREATE TABLE IF NOT EXISTS thread_notes (
+      id TEXT PRIMARY KEY, org_id TEXT NOT NULL, thread_id TEXT NOT NULL,
+      author_id TEXT, body TEXT NOT NULL, created_at INTEGER NOT NULL
+    )`);
+    db.exec('CREATE INDEX IF NOT EXISTS idx_tn_thread ON thread_notes(thread_id)');
+    db.exec(`CREATE TABLE IF NOT EXISTS api_tokens (
+      id TEXT PRIMARY KEY, org_id TEXT NOT NULL, name TEXT NOT NULL,
+      token_hash TEXT NOT NULL, scopes TEXT NOT NULL DEFAULT '["read"]',
+      created_by TEXT, last_used_at INTEGER, expires_at INTEGER, revoked_at INTEGER,
+      created_at INTEGER NOT NULL
+    )`);
+    db.exec('CREATE INDEX IF NOT EXISTS idx_apitok_hash ON api_tokens(token_hash)');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_apitok_org ON api_tokens(org_id)');
+    record(4, 'world-class-crm-inbox-tokens');
   }
   return getMigrationVersion(db);
 }

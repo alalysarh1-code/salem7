@@ -6,6 +6,8 @@ export interface ListOpts {
   searchFields?: string[];
   status?: string;
   statusField?: string;
+  /** Equality filters on real table columns only (validated like ORDER BY). */
+  filters?: Record<string, string>;
   limit?: number;
   offset?: number;
   orderBy?: string;
@@ -54,6 +56,15 @@ export function repo<T extends Record<string, unknown> = Record<string, unknown>
   function buildWhere(orgId: string, o: ListOpts): { where: string[]; params: unknown[] } {
     const where: string[] = ['org_id = ?'];
     const params: unknown[] = [orgId];
+    if (o.filters) {
+      const cols = tableColumns();
+      for (const [col, val] of Object.entries(o.filters)) {
+        if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(col)) continue;
+        if (cols.size && !cols.has(col)) continue;
+        where.push(`${col} = ?`);
+        params.push(val);
+      }
+    }
     if (o.search && searchFields.length) {
       const term = `%${o.search.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_')}%`;
       const like = searchFields.map((f) => `${f} LIKE ? ESCAPE '\\'`).join(' OR ');

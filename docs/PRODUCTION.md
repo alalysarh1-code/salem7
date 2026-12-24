@@ -37,18 +37,18 @@ docker run --rm -p 3000:3000 \
 
 - **Current runtime:** SQLite via the built-in `node:sqlite` driver (WAL,
   foreign keys, busy timeout), with versioned idempotent migrations applied
-  on boot (`schema_migrations`, currently v3: `users.token_version`,
+  on boot (`schema_migrations`, currently v4: `users.token_version`,
   `agent_approvals.expires_at`, `agent_executions.provider/model`,
-  `login_attempts`); v3 adds the `password_resets` table (hashed, single-use reset tokens).
+  `login_attempts`); v3 adds `password_resets` (hashed, single-use reset tokens); v4 adds campaign members/economics, activity scheduling, lead grades, forecast categories, ticket SLAs, inbox assignment + thread notes, knowledge embeddings, and API tokens.
 - **PostgreSQL (prepared, not yet the runtime cutover):**
   `db/migrations/postgres/001_initial.sql` contains the full PostgreSQL
-  schema (41 tables, migrations v1–v3) and `src/core/postgres.ts` provides
+  schema (44 tables, migrations v1–v4) and `src/core/postgres.ts` provides
   the `pg` pool + health checks used by readiness. Verify the migration at
   any time against an embedded PostgreSQL engine:
 
   ```bash
   node scripts/verify-postgres-migration.mjs
-  # [pg] tables=41 migrations=1,2,3 users.token_version=1
+  # [pg] tables=44 migrations=1,2,3,4 users.token_version=1
   ```
 
   Honesty note: application repositories still execute against SQLite
@@ -73,7 +73,7 @@ Restore:
 1. Stop the server.
 2. Copy a verified backup over `DATABASE_PATH` (delete stale `-wal`/`-shm`).
 3. Start the server and confirm `GET /api/ready` reports
-   `schemaVersion: 3` and database `ok`.
+   `schemaVersion: 4` and database `ok`.
 
 For a future PostgreSQL runtime use `pg_dump -Fc "$DATABASE_URL"` /
 `pg_restore` per your provider's process.
@@ -89,6 +89,7 @@ the platform never simulates a successful connection:
   with an optional `webhook_secret` header check.
 - **Email:** live SMTP send when `SMTP_HOST` is configured; otherwise the
   email tool reports failure and records the attempt as not sent.
+- **Slack:** live with a bot token (per-integration or `SLACK_BOT_TOKEN`) + `SLACK_SIGNING_SECRET` for the Events webhook.
 - **Messenger/Instagram:** live with a Meta page token (per-integration or `META_PAGE_ACCESS_TOKEN`) + webhook registration; outbound generic webhooks need only a tenant URL (+ optional HMAC secret). SSRF-unsafe URLs are refused.
 - **Payments:** `manual` (admin-marked invoices) or `stripe` (real Checkout Sessions + signed webhooks) with `STRIPE_SECRET_KEY`/`STRIPE_WEBHOOK_SECRET`; production refuses to boot with `BILLING_PROVIDER=stripe` and no key.
 - **AI provider:** `rules` (built-in, zero-config) or OpenAI-compatible

@@ -7,6 +7,7 @@ import { upsertSubscription, getPlanBySlug, recordBillingEvent, getOrgPlanLimits
 import { getUserByEmail } from '../models/users.js';
 import { recordAudit } from '../models/audit.js';
 import { isLocale } from '../core/i18n.js';
+import { createApiToken, listApiTokens, revokeApiToken } from '../models/tokens.js';
 
 export const orgsRouter = Router();
 const ORG_COOKIE = 'enf_org';
@@ -104,4 +105,35 @@ orgsRouter.post('/invitations/accept', requireUser, asyncHandler(async (req, res
   const existing = getUserByEmail(user.email);
   void existing;
   json(res, 200, { ok: true, orgId: inv.org_id, role: inv.role });
+}));
+
+/* ---------------- Organization API tokens ----------------
+ * Programmatic access for integrations/CI: Bearer enf_… with read/write
+ * scopes. The plaintext secret is returned exactly once, at creation. */
+const tokenSchema = z.object({
+  name: z.string().min(1).max(120),
+  scopes: z.array(z.enum(['read', 'write'])).min(1).max(2).optional(),
+  expires_days: z.number().int().min(1).max(3650).optional(),
+});
+orgsRouter.get('/current/api-tokens', requireUser, requireOrg, requireCap('manage_team'), asyncHandler(async (req, res) => {
+  json(res, 200, { items: listApiTokens(req.org!.id) });
+}));
+orgsRouter.post('/current/api-tokens', requireUser, requireOrg, requireCap('manage_team'), asyncHandler(async (req, res) => {
+  // API tokens must not mint other API tokens.
+  if (req.apiToken) throw forbidden('API tokens cannot create other API tokens');
+  const parsed = tokenSchema.safeParse(req.body);
+  if (!parsed.success) throw badRequest('name is required; scopes must be a subset of ["read","write"]', parsed.error.issues);
+  const { token, record } = createApiToken(req.org!.id, {
+    name: parsed.data.name,
+    scopes: parsed.data.scopes,
+    createdBy: req.user!.id,
+    expiresInDays: parsed.data.expires_days ?? null,
+  });
+  recordAudit({ orgId: req.org!.id, userId: req.user!.id, action: 'api_token.created', entity: 'api_tokens', entityId: record.id, meta: { name: record.name, scopes: record.scopes } });
+  json(res, 201, { token, item: record });
+}));
+orgsRouter.delete('/current/api-tokens/:id', requireUser, requireOrg, requireCap('manage_team'), asyncHandler(async (req, res) => {
+  if (!revokeApiToken(req.org!.id, req.params.id)) throw notFound('API token not found');
+  recordAudit({ orgId: req.org!.id, userId: req.user!.id, action: 'api_token.revoked', entity: 'api_tokens', entityId: req.params.id });
+  json(res, 200, { ok: true });
 }));

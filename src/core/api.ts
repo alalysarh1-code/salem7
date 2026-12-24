@@ -47,9 +47,20 @@ export function asyncHandler(
   };
 }
 
-/** Require an authenticated user. */
+/** Require an authenticated user. Organization API tokens are scope-checked
+ * here so every route inherits the rule: read-only tokens may only GET,
+ * and API tokens never reach the platform-admin surface. */
 export function requireUser(req: Request, res: Response, next: NextFunction): void {
-  if (!(req as AppRequest).user) return next(unauthorized());
+  const r = req as AppRequest;
+  if (!r.user) return next(unauthorized());
+  if (r.apiToken) {
+    const path = req.path || req.url || '';
+    if (path.startsWith('/api/admin')) return next(forbidden('API tokens cannot access platform admin'));
+    const mutating = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method);
+    if (mutating && !r.apiToken.scopes.includes('write')) {
+      return next(forbidden('This API token is read-only (missing "write" scope)'));
+    }
+  }
   next();
 }
 

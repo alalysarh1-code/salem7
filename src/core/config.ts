@@ -42,6 +42,11 @@ export const config = {
     openaiApiKey: str('OPENAI_API_KEY'),
     openaiModel: str('OPENAI_MODEL', 'gpt-4o-mini'),
     openaiBaseUrl: str('OPENAI_BASE_URL', 'https://api.openai.com/v1'),
+    embeddingModel: str('OPENAI_EMBEDDING_MODEL', 'text-embedding-3-small'),
+  },
+  slack: {
+    botToken: str('SLACK_BOT_TOKEN'),
+    signingSecret: str('SLACK_SIGNING_SECRET'),
   },
   whatsapp: {
     phoneNumberId: str('WHATSAPP_PHONE_NUMBER_ID'),

@@ -142,6 +142,30 @@ export function listThreads(orgId: string, limit = 50): AgentThread[] {
 export function getThread(orgId: string, id: string): AgentThread | undefined {
   return getDb().prepare('SELECT * FROM agent_threads WHERE org_id = ? AND id = ?').get(orgId, id) as unknown as AgentThread | undefined;
 }
+
+/** Inbox management: assignment, workflow status and priority. */
+export function updateThread(orgId: string, id: string, patch: { assigned_member_id?: string | null; status?: string; priority?: string }): AgentThread | undefined {
+  const sets: string[] = [];
+  const vals: unknown[] = [];
+  if (patch.assigned_member_id !== undefined) { sets.push('assigned_member_id = ?'); vals.push(patch.assigned_member_id); }
+  if (patch.status !== undefined) { sets.push('status = ?'); vals.push(patch.status); }
+  if (patch.priority !== undefined) { sets.push('priority = ?'); vals.push(patch.priority); }
+  if (!sets.length) return getThread(orgId, id);
+  sets.push('updated_at = ?'); vals.push(now());
+  getDb().prepare(`UPDATE agent_threads SET ${sets.join(', ')} WHERE org_id = ? AND id = ?`).run(...(vals as never[]), orgId, id);
+  return getThread(orgId, id);
+}
+
+export function addThreadNote(orgId: string, threadId: string, authorId: string | null, body: string): Record<string, unknown> {
+  const id = uid('note');
+  getDb().prepare('INSERT INTO thread_notes (id, org_id, thread_id, author_id, body, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(id, orgId, threadId, authorId, body, now());
+  return getDb().prepare('SELECT * FROM thread_notes WHERE id = ?').get(id) as Record<string, unknown>;
+}
+
+export function listThreadNotes(orgId: string, threadId: string, limit = 100): Array<Record<string, unknown>> {
+  return getDb().prepare('SELECT * FROM thread_notes WHERE org_id = ? AND thread_id = ? ORDER BY created_at ASC LIMIT ?').all(orgId, threadId, limit) as Array<Record<string, unknown>>;
+}
 export function addMessage(threadId: string, orgId: string, role: string, content: string): void {
   const db = getDb();
   db.prepare('INSERT INTO agent_messages (id, thread_id, org_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)')
@@ -293,6 +317,57 @@ export function searchKnowledgeSources(orgId: string, agentId: string | null | u
         score, excerpt: passage.slice(start, start + 400),
       });
     }
+  }
+  hits.sort((a, b) => b.score - a.score);
+  return hits.slice(0, Math.max(1, Math.min(limit, 20)));
+}
+
+/** Plain text of a knowledge source (exported for embedding pipelines). */
+export function knowledgeSourceText(row: Record<string, unknown>): string {
+  return knowledgeText(row);
+}
+
+export function setKnowledgeEmbedding(orgId: string, id: string, embedding: number[]): void {
+  getDb().prepare('UPDATE knowledge_sources SET embedding = ? WHERE org_id = ? AND id = ?').run(JSON.stringify(embedding), orgId, id);
+}
+
+function cosine(a: number[], b: number[]): number {
+  let dot = 0; let na = 0; let nb = 0;
+  const n = Math.min(a.length, b.length);
+  for (let i = 0; i < n; i++) { dot += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i]; }
+  if (!na || !nb) return 0;
+  return dot / (Math.sqrt(na) * Math.sqrt(nb));
+}
+
+/** Semantic (embedding) knowledge search over sources that have embeddings.
+ * Ranks by cosine similarity; excerpts pick the passage with the strongest
+ * keyword overlap with the query text for readability. */
+export function semanticSearchKnowledge(orgId: string, agentId: string | null | undefined, queryText: string, queryEmb: number[], limit = 5): KnowledgeHit[] {
+  if (!queryEmb.length) return [];
+  const sources = listKnowledgeSources(orgId, agentId ?? undefined).filter((s) => typeof s.embedding === 'string' && s.embedding);
+  const terms = tokenize(queryText);
+  const hits: KnowledgeHit[] = [];
+  for (const src of sources) {
+    let emb: number[];
+    try { emb = JSON.parse(String(src.embedding)); } catch { continue; }
+    if (!Array.isArray(emb) || !emb.length) continue;
+    const sim = cosine(queryEmb, emb.map(Number));
+    if (sim <= 0) continue;
+    const text = knowledgeText(src);
+    const chunks = text.split(/\n\s*\n/).map((c) => c.trim()).filter(Boolean);
+    const passages = chunks.length ? chunks : [text];
+    let best = passages[0] || '';
+    let bestOverlap = -1;
+    for (const p of passages) {
+      const lower = p.toLowerCase();
+      let overlap = 0;
+      for (const t of terms) overlap += countOccurrences(lower, t);
+      if (overlap > bestOverlap) { bestOverlap = overlap; best = p; }
+    }
+    hits.push({
+      source_id: String(src.id), name: String(src.name), type: String(src.type),
+      score: Math.round(sim * 1000) / 1000, excerpt: best.slice(0, 400),
+    });
   }
   hits.sort((a, b) => b.score - a.score);
   return hits.slice(0, Math.max(1, Math.min(limit, 20)));

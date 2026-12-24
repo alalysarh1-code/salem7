@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import type { Server } from 'node:http';
 
 /* Isolated temp DB must be configured BEFORE importing app modules. */
@@ -729,5 +730,268 @@ describe('completion features', () => {
       config.billing.stripeSecretKey = '';
       config.billing.stripeWebhookSecret = '';
     }
+  });
+});
+
+describe('world-class upgrades', () => {
+  it('scores and grades leads from contact signals and auto-assigns an owner', async () => {
+    const contact = await orgA.post('/api/crm/contacts', {
+      first_name: 'Hot', last_name: 'Lead', email: 'hot-lead@example.com',
+      phone: '+967700000001', company: 'HotCorp', job_title: 'VP Sales',
+    });
+    expect(contact.status).toBe(201);
+    const lead = await orgA.post('/api/crm/leads', {
+      contact_id: contact.data.item.id, source: 'referral',
+      notes: 'Met at a conference, budget approved for Q1 purchase with a signed proposal pending.',
+    });
+    expect(lead.status).toBe(201);
+    expect(lead.data.item.score).toBeGreaterThanOrEqual(90);
+    expect(lead.data.item.grade).toBe('A');
+    expect(lead.data.item.owner_id).toBeTruthy();
+    const weak = await orgA.post('/api/crm/leads', { source: 'cold' });
+    expect(weak.data.item.grade).toBe('D');
+    const hot = await orgA.get('/api/crm/leads?grade=A');
+    expect(hot.data.items.some((l: any) => l.id === lead.data.item.id)).toBe(true);
+  });
+
+  it('rescores leads explicitly and recomputes on signal change', async () => {
+    const created = await orgA.post('/api/crm/leads', { source: 'website' });
+    const id = created.data.item.id;
+    const manual = await orgA.post(`/api/crm/leads/${id}/rescore`, { score: 88 });
+    expect(manual.status).toBe(200);
+    expect(manual.data.item.score).toBe(88);
+    expect(manual.data.item.grade).toBe('A');
+    const contact = await orgA.post('/api/crm/contacts', { first_name: 'Linked', email: 'linked@example.com', phone: '+967722222222', company: 'LinkedCo' });
+    const patched = await orgA.patch(`/api/crm/leads/${id}`, { contact_id: contact.data.item.id });
+    expect(patched.data.item.score).toBeGreaterThanOrEqual(60);
+    expect(['A', 'B']).toContain(patched.data.item.grade);
+  });
+
+  it('builds a kanban pipeline board, weighted forecast and grouped reports', async () => {
+    const pipe = await orgA.post('/api/crm/pipelines', { name: 'WC Pipeline', stages: ['Qualification', 'Proposal', 'Closed Won'] });
+    expect(pipe.status).toBe(201);
+    const pid = pipe.data.item.id;
+    const o1 = await orgA.post('/api/crm/opportunities', { name: 'WC Deal 1', pipeline_id: pid, stage: 'Proposal', amount: 10000, probability: 50, forecast_category: 'commit' });
+    expect(o1.status).toBe(201);
+    const o2 = await orgA.post('/api/crm/opportunities', { name: 'WC Deal 2', pipeline_id: pid, stage: 'Closed Won', amount: 4000, probability: 100, forecast_category: 'closed' });
+    expect(o2.status).toBe(201);
+    const board = await orgA.get(`/api/crm/pipeline/board?pipeline_id=${pid}`);
+    expect(board.status).toBe(200);
+    const proposal = board.data.columns.find((c: any) => c.stage === 'Proposal');
+    expect(proposal.count).toBe(1);
+    expect(proposal.total).toBe(10000);
+    expect(proposal.weighted).toBe(5000);
+    const forecast = await orgA.get('/api/crm/forecast');
+    expect(forecast.status).toBe(200);
+    expect(forecast.data.by_category.some((c: any) => c.category === 'commit' && c.weighted >= 5000)).toBe(true);
+    const report = await orgA.get('/api/crm/reports/summary?entity=opportunities&group_by=stage');
+    const row = report.data.rows.find((r: any) => r.key === 'Closed Won');
+    expect(row).toBeTruthy();
+    expect(row.value).toBeGreaterThanOrEqual(4000);
+    const badReport = await orgA.get('/api/crm/reports/summary?entity=opportunities&group_by=password');
+    expect(badReport.status).toBe(400);
+  });
+
+  it('runs campaigns with members and conversion stats', async () => {
+    const camp = await orgA.post('/api/crm/campaigns', { name: 'WC Launch', channel: 'email', budget: 1000, expected_revenue: 9000, actual_cost: 200 });
+    expect(camp.status).toBe(201);
+    const cid = camp.data.item.id;
+    const contact = await orgA.post('/api/crm/contacts', { first_name: 'Camp', email: 'camp-member@example.com' });
+    const member = await orgA.post(`/api/crm/campaigns/${cid}/members`, { member_type: 'contact', member_id: contact.data.item.id, status: 'responded' });
+    expect(member.status).toBe(201);
+    const upd = await orgA.patch(`/api/crm/campaigns/${cid}/members/${member.data.item.id}`, { status: 'converted' });
+    expect(upd.status).toBe(200);
+    const stats = await orgA.get(`/api/crm/campaigns/${cid}/stats`);
+    expect(stats.data.members).toBe(1);
+    expect(stats.data.converted).toBe(1);
+    expect(stats.data.conversion_rate).toBe(100);
+    expect(stats.data.budget).toBe(1000);
+    const members = await orgA.get(`/api/crm/campaigns/${cid}/members`);
+    expect(members.data.items.length).toBe(1);
+  });
+
+  it('tracks activities on a record timeline and completes follow-ups', async () => {
+    const contact = await orgA.post('/api/crm/contacts', { first_name: 'Timeline', email: 'timeline@example.com' });
+    const cid = contact.data.item.id;
+    const act = await orgA.post('/api/crm/activities', { type: 'call', subject: 'Intro call', related_type: 'contact', related_id: cid, due_at: Date.now() + 3600000 });
+    expect(act.status).toBe(201);
+    const tl = await orgA.get(`/api/crm/activities/timeline?related_type=contact&related_id=${cid}`);
+    expect(tl.data.items.some((a: any) => a.id === act.data.item.id)).toBe(true);
+    expect(tl.data.open_followups).toBeGreaterThanOrEqual(1);
+    const done = await orgA.post(`/api/crm/activities/${act.data.item.id}/complete`, {});
+    expect(done.status).toBe(200);
+    expect(done.data.item.done_at).toBeTruthy();
+    const tl2 = await orgA.get(`/api/crm/activities/timeline?related_type=contact&related_id=${cid}`);
+    expect(tl2.data.open_followups).toBe(0);
+  });
+
+  it('detects duplicate contacts and merges them with re-pointed references', async () => {
+    const a = await orgA.post('/api/crm/contacts', { first_name: 'Dupe', last_name: 'One', email: 'dupe@example.com', phone: '+967711111111' });
+    const b = await orgA.post('/api/crm/contacts', { first_name: 'Dupe', last_name: 'Two', email: 'dupe@example.com' });
+    const lead = await orgA.post('/api/crm/leads', { contact_id: b.data.item.id, source: 'website' });
+    const dups = await orgA.get('/api/crm/contacts/duplicates');
+    expect(dups.status).toBe(200);
+    expect(dups.data.groups.some((g: any) => g.contacts.some((c: any) => c.id === a.data.item.id) && g.contacts.some((c: any) => c.id === b.data.item.id))).toBe(true);
+    const merged = await orgA.post(`/api/crm/contacts/${b.data.item.id}/merge`, { keep_id: a.data.item.id });
+    expect(merged.status).toBe(200);
+    expect(merged.data.item.id).toBe(a.data.item.id);
+    const leadAfter = await orgA.get(`/api/crm/leads/${lead.data.item.id}`);
+    expect(leadAfter.data.item.contact_id).toBe(a.data.item.id);
+    const gone = await orgA.get(`/api/crm/contacts/${b.data.item.id}`);
+    expect(gone.status).toBe(404);
+  });
+
+  it('assigns ticket SLAs by priority and surfaces breaches in notifications', async () => {
+    const before = Date.now();
+    const t = await orgA.post('/api/crm/tickets', { subject: 'WC urgent failure', priority: 'high' });
+    expect(t.status).toBe(201);
+    const due = Number(t.data.item.sla_due_at);
+    expect(due).toBeGreaterThanOrEqual(before + 3.5 * 3600000);
+    expect(due).toBeLessThanOrEqual(before + 4.5 * 3600000);
+    const { getDb } = await import('../src/core/db.js');
+    getDb().prepare('UPDATE tickets SET sla_due_at = ? WHERE id = ?').run(Date.now() - 1000, t.data.item.id);
+    const notes = await orgA.get('/api/crm/notifications');
+    expect(notes.data.counts.slaBreaches).toBeGreaterThanOrEqual(1);
+    expect(notes.data.items.some((i: any) => i.kind === 'sla_breach' && i.id === t.data.item.id)).toBe(true);
+  });
+
+  it('manages inbox threads: assignment, status, priority and internal notes', async () => {
+    const cust = `wc-thread-${Date.now()}`;
+    const run = await orgA.post(`/api/workforce/agents/${agentA}/test`, { message: 'Hello, where is my order?', customer_identifier: cust });
+    expect(run.status).toBe(200);
+    const threads = await orgA.get('/api/workforce/threads');
+    const thread = threads.data.items.find((t: any) => t.customer_identifier === cust);
+    expect(thread).toBeTruthy();
+    const me = await orgA.get('/api/auth/me');
+    const upd = await orgA.patch(`/api/workforce/threads/${thread.id}`, { status: 'pending', priority: 'high', assigned_member_id: me.data.user.id });
+    expect(upd.status).toBe(200);
+    expect(upd.data.item.status).toBe('pending');
+    expect(upd.data.item.priority).toBe('high');
+    expect(upd.data.item.assigned_member_id).toBe(me.data.user.id);
+    const note = await orgA.post(`/api/workforce/threads/${thread.id}/notes`, { body: 'Customer asked twice — check the warehouse.' });
+    expect(note.status).toBe(201);
+    const notes = await orgA.get(`/api/workforce/threads/${thread.id}/notes`);
+    expect(notes.data.items.some((n: any) => String(n.body).includes('warehouse'))).toBe(true);
+    const bad = await orgA.patch(`/api/workforce/threads/${thread.id}`, { status: 'bogus' });
+    expect(bad.status).toBe(400);
+  });
+
+  it('issues scoped organization API tokens and enforces them', async () => {
+    const ro = await orgA.post('/api/orgs/current/api-tokens', { name: 'wc-readonly', scopes: ['read'] });
+    expect(ro.status).toBe(201);
+    const roToken = ro.data.token as string;
+    expect(roToken.startsWith('enf_')).toBe(true);
+    const list = await fetch(`${base}/api/crm/contacts`, { headers: { Authorization: `Bearer ${roToken}` } });
+    expect(list.status).toBe(200);
+    const write = await fetch(`${base}/api/crm/contacts`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${roToken}` }, body: JSON.stringify({ first_name: 'TokenWrite' }) });
+    expect(write.status).toBe(403);
+    const rw = await orgA.post('/api/orgs/current/api-tokens', { name: 'wc-writer', scopes: ['read', 'write'] });
+    expect(rw.status).toBe(201);
+    const rwToken = rw.data.token as string;
+    const created = await fetch(`${base}/api/crm/contacts`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rwToken}` }, body: JSON.stringify({ first_name: 'TokenWrite' }) });
+    expect(created.status).toBe(201);
+    // Tokens must not mint tokens.
+    const mint = await fetch(`${base}/api/orgs/current/api-tokens`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${rwToken}` }, body: JSON.stringify({ name: 'nested' }) });
+    expect(mint.status).toBe(403);
+    const del = await orgA.del(`/api/orgs/current/api-tokens/${ro.data.item.id}`);
+    expect(del.status).toBe(200);
+    const afterRevoke = await fetch(`${base}/api/crm/contacts`, { headers: { Authorization: `Bearer ${roToken}` } });
+    expect(afterRevoke.status).toBe(401);
+  });
+
+  it('verifies Slack signatures, answers challenges, and routes messages honestly', async () => {
+    const { getDb } = await import('../src/core/db.js');
+    const db = getDb();
+    const planRow = db.prepare("SELECT limits FROM plans WHERE slug = 'starter'").get() as { limits: string };
+    const limits = JSON.parse(planRow.limits);
+    const originalChannels = limits.channels;
+    limits.channels = 50;
+    db.prepare("UPDATE plans SET limits = ? WHERE slug = 'starter'").run(JSON.stringify(limits));
+    try {
+      const integ = await orgA.post('/api/connect/integrations', { type: 'slack', name: 'WC Slack', config: { signing_secret: 'wc-slack-secret', agent_id: agentA }, credentials: {} });
+      expect(integ.status).toBe(201);
+      const iid = integ.data.integration.id;
+      expect(integ.data.integration.status).toBe('pending_credentials');
+      const sign = (body: string) => {
+        const ts = String(Math.floor(Date.now() / 1000));
+        const sig = 'v0=' + crypto.createHmac('sha256', 'wc-slack-secret').update(`v0:${ts}:${body}`).digest('hex');
+        return { ts, sig };
+      };
+      const challengeBody = JSON.stringify({ type: 'url_verification', challenge: 'wc-challenge-1' });
+      const s1 = sign(challengeBody);
+      const okCh = await fetch(`${base}/api/webhooks/slack/${iid}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-slack-request-timestamp': s1.ts, 'x-slack-signature': s1.sig }, body: challengeBody });
+      expect(okCh.status).toBe(200);
+      expect(((await okCh.json()) as any).challenge).toBe('wc-challenge-1');
+      const badCh = await fetch(`${base}/api/webhooks/slack/${iid}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-slack-request-timestamp': s1.ts, 'x-slack-signature': 'v0=deadbeef' }, body: challengeBody });
+      expect(badCh.status).toBe(401);
+      const evBody = JSON.stringify({ type: 'event_callback', event: { type: 'message', user: 'U123', channel: 'C123', text: 'Where is my order?' } });
+      const s2 = sign(evBody);
+      const ev = await fetch(`${base}/api/webhooks/slack/${iid}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-slack-request-timestamp': s2.ts, 'x-slack-signature': s2.sig }, body: evBody });
+      expect(ev.status).toBe(200);
+      const evData = ((await ev.json()) as any);
+      // Agent replies; delivery honestly reports pending_credentials (no bot token).
+      expect(evData.processed).toBe(1);
+      const threads = await orgA.get('/api/workforce/threads');
+      expect(threads.data.items.some((t: any) => t.channel === 'slack')).toBe(true);
+    } finally {
+      const restored = JSON.parse(planRow.limits);
+      restored.channels = originalChannels;
+      db.prepare("UPDATE plans SET limits = ? WHERE slug = 'starter'").run(JSON.stringify(restored));
+    }
+  });
+
+  it('indexes knowledge semantically and searches by embedding similarity', async () => {
+    const { config } = await import('../src/core/config.js');
+    const { semanticSearchKnowledge, searchKnowledgeSources } = await import('../src/models/agents.js');
+    const { embedText } = await import('../src/ai/provider.js');
+    const originalFetch = globalThis.fetch;
+    const fakeEmbed = (text: string): number[] => {
+      const t = text.toLowerCase();
+      if (t.includes('warranty')) return [1, 0, 0];
+      if (t.includes('shipping')) return [0, 1, 0];
+      return [0.05, 0.05, 0.05];
+    };
+    globalThis.fetch = (async (url: any, init?: any) => {
+      if (String(url).includes('/embeddings')) {
+        const body = JSON.parse(String(init?.body || '{}'));
+        return new Response(JSON.stringify({ data: [{ embedding: fakeEmbed(String(body.input || '')) }] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return originalFetch(url, init);
+    }) as typeof fetch;
+    config.ai.openaiApiKey = 'sk-test-wc';
+    try {
+      const kb1 = await orgA.post('/api/workforce/knowledge', { name: 'Warranty Policy', type: 'policy', content: 'All devices include a two year warranty covering manufacturing defects and battery faults.' });
+      expect(kb1.status).toBe(201);
+      const kb2 = await orgA.post('/api/workforce/knowledge', { name: 'Shipping Policy', type: 'policy', content: 'Shipping takes three business days inside the country and five days abroad.' });
+      expect(kb2.status).toBe(201);
+      const me = await orgA.get('/api/auth/me');
+      const orgId = me.data.org.id as string;
+      const qEmb = await embedText('How long is the warranty?');
+      expect(qEmb).toEqual([1, 0, 0]);
+      const hits = semanticSearchKnowledge(orgId, null, 'warranty', qEmb!, 5);
+      expect(hits.length).toBeGreaterThanOrEqual(1);
+      expect(hits[0].name).toBe('Warranty Policy');
+      // Keyword fallback still works when embeddings are absent for a source.
+      const kw = searchKnowledgeSources(orgId, null, 'shipping days', 5);
+      expect(kw.some((h) => h.name === 'Shipping Policy')).toBe(true);
+    } finally {
+      globalThis.fetch = originalFetch;
+      config.ai.openaiApiKey = '';
+    }
+  });
+
+  it('executes automation update_record and send_webhook steps', async () => {
+    const contact = await orgA.post('/api/crm/contacts', { first_name: 'Auto', email: 'auto-step@example.com' });
+    const lead = await orgA.post('/api/crm/leads', { contact_id: contact.data.item.id, source: 'website' });
+    const wf = await orgA.post('/api/automation/workflows', {
+      name: 'WC update record', trigger: { type: 'event', event: 'wc.manual' },
+      steps: [{ type: 'update_record', entity: 'leads', record_id: lead.data.item.id, fields: { status: 'qualified', source: 'workflow-qualified' } }],
+    });
+    expect(wf.status).toBe(201);
+    const run = await orgA.post(`/api/automation/workflows/${wf.data.workflow.id}/run`, {});
+    expect(run.status).toBe(200);
+    const after = await orgA.get(`/api/crm/leads/${lead.data.item.id}`);
+    expect(after.data.item.status).toBe('qualified');
+    expect(after.data.item.source).toBe('workflow-qualified');
   });
 });

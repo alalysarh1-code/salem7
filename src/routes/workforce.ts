@@ -4,11 +4,14 @@ import { asyncHandler, requireUser, requireOrg, requireCap, json } from '../core
 import { badRequest, notFound, forbidden } from '../core/errors.js';
 import {
   listInstalledAgents, getInstalledAgent, createInstalledAgent, updateInstalledAgent,
-  listExecutions as listExecModel, listThreads, getThread, listMessages,
+  listExecutions as listExecModel, listThreads, getThread, listMessages, updateThread,
+  addThreadNote, listThreadNotes,
   listApprovals, resolveApproval, setMemory, getMemory, listMemory,
   createKnowledgeSource, listKnowledgeSources, getTemplateById,
   searchKnowledgeSources, deleteKnowledgeSource, workforceStats,
+  setKnowledgeEmbedding, knowledgeSourceText,
 } from '../models/agents.js';
+import { embedText, embeddingsConfigured } from '../ai/provider.js';
 import crypto from 'node:crypto';
 import { runAgentMessage, executeApprovedTool } from '../ai/engine.js';
 import { listTools } from '../ai/tools.js';
@@ -166,6 +169,52 @@ workforceRouter.get('/threads/:id/messages', requireUser, requireOrg, asyncHandl
   json(res, 200, { thread, messages: listMessages(thread.id, req.org!.id, 100) });
 }));
 
+const THREAD_STATUSES = new Set(['open', 'pending', 'resolved', 'closed']);
+const THREAD_PRIORITIES = new Set(['low', 'normal', 'high', 'urgent']);
+workforceRouter.patch('/threads/:id', ...write, asyncHandler(async (req, res) => {
+  const thread = getThread(req.org!.id, req.params.id);
+  if (!thread) throw notFound('Conversation not found');
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const patch: { assigned_member_id?: string | null; status?: string; priority?: string } = {};
+  if ('assigned_member_id' in body) patch.assigned_member_id = body.assigned_member_id ? String(body.assigned_member_id) : null;
+  if (body.status !== undefined) {
+    if (!THREAD_STATUSES.has(String(body.status))) throw badRequest('status must be one of open|pending|resolved|closed');
+    patch.status = String(body.status);
+  }
+  if (body.priority !== undefined) {
+    if (!THREAD_PRIORITIES.has(String(body.priority))) throw badRequest('priority must be one of low|normal|high|urgent');
+    patch.priority = String(body.priority);
+  }
+  const updated = updateThread(req.org!.id, req.params.id, patch);
+  recordAudit({ orgId: req.org!.id, userId: req.user!.id, action: 'thread.updated', entity: 'agent_thread', entityId: req.params.id, meta: patch as Record<string, unknown> });
+  json(res, 200, { item: updated });
+}));
+
+workforceRouter.get('/threads/:id/notes', requireUser, requireOrg, asyncHandler(async (req, res) => {
+  const thread = getThread(req.org!.id, req.params.id);
+  if (!thread) throw notFound('Conversation not found');
+  json(res, 200, { items: listThreadNotes(req.org!.id, req.params.id) });
+}));
+
+workforceRouter.post('/threads/:id/notes', ...write, asyncHandler(async (req, res) => {
+  const thread = getThread(req.org!.id, req.params.id);
+  if (!thread) throw notFound('Conversation not found');
+  const body = String((req.body as Record<string, unknown>)?.body || '').trim();
+  if (!body) throw badRequest('Note body is required');
+  const note = addThreadNote(req.org!.id, req.params.id, req.user!.id, body.slice(0, 5000));
+  json(res, 201, { item: note });
+}));
+
+/** Best-effort semantic indexing: embed the source text when an embeddings
+ * provider is configured. Never fails the request — keyword search remains. */
+async function indexKnowledgeEmbedding(orgId: string, row: Record<string, unknown>): Promise<void> {
+  if (!embeddingsConfigured()) return;
+  try {
+    const emb = await embedText(knowledgeSourceText(row));
+    if (emb) setKnowledgeEmbedding(orgId, String(row.id), emb);
+  } catch { /* keyword fallback stays authoritative */ }
+}
+
 workforceRouter.get('/approvals', requireUser, requireOrg, requireCap('manage_agents'), asyncHandler(async (req, res) => {
   const status = req.query.status ? String(req.query.status) : undefined;
   json(res, 200, { items: listApprovals(req.org!.id, status) });
@@ -257,6 +306,7 @@ workforceRouter.post('/knowledge', ...write, asyncHandler(async (req, res) => {
   const content = typeof parsed.data.content === 'string' ? { text: parsed.data.content } : parsed.data.content ?? {};
   if (typeof content.text === 'string' && content.text.length > 200000) throw badRequest('Knowledge content exceeds 200,000 characters. Split it into multiple sources or use the upload endpoint.');
   const created = createKnowledgeSource(req.org!.id, parsed.data.agent_id ?? null, parsed.data.name, parsed.data.type, content);
+  await indexKnowledgeEmbedding(req.org!.id, created as Record<string, unknown>);
   recordAudit({ orgId: req.org!.id, userId: req.user!.id, action: 'knowledge.created', entity: 'knowledge_source', entityId: String((created as Record<string, unknown>).id) });
   json(res, 201, { item: presentKnowledge(created as Record<string, unknown>) });
 }));
@@ -291,6 +341,7 @@ workforceRouter.post('/knowledge/upload', ...write, asyncHandler(async (req, res
   const created = createKnowledgeSource(req.org!.id, parsed.data.agent_id ?? null, parsed.data.name || filename, 'document', {
     text: text.slice(0, 400000), filename, mime: mime || 'text/plain', size: buffer.length, sha256, encoding: 'base64-upload',
   });
+  await indexKnowledgeEmbedding(req.org!.id, created as Record<string, unknown>);
   recordAudit({ orgId: req.org!.id, userId: req.user!.id, action: 'knowledge.uploaded', entity: 'knowledge_source', entityId: String((created as Record<string, unknown>).id), meta: { filename, size: buffer.length, sha256: sha256.slice(0, 16) } });
   json(res, 201, { item: presentKnowledge(created as Record<string, unknown>) });
 }));

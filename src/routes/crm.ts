@@ -7,6 +7,11 @@ import { listApprovals } from '../models/agents.js';
 import { getDb } from '../core/db.js';
 import { jsonGet, jsonSet, uid, now } from '../core/util.js';
 import { emitEvent } from '../automation/engine.js';
+import {
+  scoreLead, gradeForScore, pickLeadOwner, pipelineBoard, forecastByOwner,
+  groupedReport, findContactDuplicates, mergeContacts, listCampaignMembers,
+  addCampaignMember, campaignStats, slaDueAt, breachedTickets,
+} from '../models/sales.js';
 import type { AppRequest } from '../core/types.js';
 
 export const crmRouter = Router();
@@ -36,15 +41,24 @@ function sanitize(body: Record<string, unknown>, allowed: string[]): Record<stri
 
 const SORT_ALLOWLIST = new Set([
   'created_at', 'updated_at', 'name', 'first_name', 'title', 'subject',
-  'amount', 'score', 'price', 'total', 'probability', 'due_date', 'status', 'stage',
+  'amount', 'score', 'price', 'total', 'probability', 'due_date', 'status', 'stage', 'grade',
 ]);
+
+/** Query params allowed as equality filters on list endpoints (columns are
+ * re-validated against the real table schema inside the repo). */
+const FILTER_PARAMS = ['grade', 'stage', 'priority', 'channel', 'source', 'owner_id', 'forecast_category', 'lifecycle_stage', 'status'];
 
 function parseListQuery(req: AppRequest) {
   const q = req.query as Record<string, string>;
   const sort = q.sort && SORT_ALLOWLIST.has(q.sort) ? q.sort : 'created_at';
+  const filters: Record<string, string> = {};
+  for (const f of FILTER_PARAMS) {
+    if (f !== 'status' && q[f]) filters[f] = String(q[f]);
+  }
   return {
     search: q.search || undefined,
     status: q.status || undefined,
+    filters: Object.keys(filters).length ? filters : undefined,
     limit: Math.min(Math.max(parseInt(q.limit || '50', 10) || 50, 1), 200),
     offset: Math.max(parseInt(q.offset || '0', 10) || 0, 0),
     orderBy: sort,
@@ -59,6 +73,10 @@ interface CrudOpts {
   required?: string[];
   event?: string;
   readonly?: boolean;
+  /** Post-create enrichment: return a patch applied immediately (scoring, SLA…). */
+  decorate?: (orgId: string, item: Record<string, unknown>, body: Record<string, unknown>) => Record<string, unknown> | undefined;
+  /** Post-update enrichment, same contract as decorate. */
+  decorateUpdate?: (orgId: string, item: Record<string, unknown>, body: Record<string, unknown>) => Record<string, unknown> | undefined;
 }
 
 function registerCrud(opts: CrudOpts): void {
@@ -86,7 +104,11 @@ function registerCrud(opts: CrudOpts): void {
       if (body[r] === undefined || body[r] === null || body[r] === '') throw badRequest(`Field '${r}' is required`);
     }
     const data = sanitize(body, fields);
-    const created = repoObj.create(req.org!.id, data) as Record<string, unknown>;
+    let created = repoObj.create(req.org!.id, data) as Record<string, unknown>;
+    const patch = opts.decorate?.(req.org!.id, created, body);
+    if (patch && Object.keys(patch).length) {
+      created = (repoObj.update(req.org!.id, String(created.id), patch) as Record<string, unknown>) ?? { ...created, ...patch };
+    }
     recordAudit({ orgId: req.org!.id, userId: req.user!.id, action: `${base}.created`, entity: base, entityId: String(created.id), meta: data });
     if (event) void emitEvent(req.org!.id, event, { data: created });
     json(res, 201, { item: created });
@@ -95,8 +117,12 @@ function registerCrud(opts: CrudOpts): void {
   crmRouter.patch(`${base}/:id`, requireUser, requireOrg, requireCap('edit_crm'), asyncHandler(async (req, res) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
     const data = sanitize(body, fields);
-    const updated = repoObj.update(req.org!.id, req.params.id, data);
+    let updated = repoObj.update(req.org!.id, req.params.id, data);
     if (!updated) throw notFound('Record not found in this workspace');
+    const patch = opts.decorateUpdate?.(req.org!.id, updated as Record<string, unknown>, body);
+    if (patch && Object.keys(patch).length) {
+      updated = repoObj.update(req.org!.id, req.params.id, patch) ?? updated;
+    }
     recordAudit({ orgId: req.org!.id, userId: req.user!.id, action: `${base}.updated`, entity: base, entityId: req.params.id, meta: data });
     json(res, 200, { item: updated });
   }));
@@ -109,6 +135,12 @@ function registerCrud(opts: CrudOpts): void {
   }));
 }
 
+/* Duplicate detection MUST be registered before GET /contacts/:id. */
+crmRouter.get('/contacts/duplicates', requireUser, requireOrg, asyncHandler(async (req, res) => {
+  const groups = findContactDuplicates(req.org!.id);
+  json(res, 200, { groups, total: groups.length });
+}));
+
 registerCrud({
   base: '/contacts', repoObj: contactsRepo, event: 'contact.created',
   fields: ['first_name', 'last_name', 'email', 'phone', 'company', 'job_title', 'lifecycle_stage', 'owner_id', 'tags', 'custom_fields'],
@@ -120,10 +152,34 @@ registerCrud({
 registerCrud({
   base: '/leads', repoObj: leadsRepo, event: 'lead.created',
   fields: ['contact_id', 'company_id', 'status', 'score', 'source', 'owner_id', 'notes', 'custom_fields'],
+  decorate: (orgId, item, body) => {
+    const patch: Record<string, unknown> = {};
+    // Score is system-derived from contact/company signals; an explicit
+    // imported score (>0) on CREATE is honoured, grade always derives.
+    if (typeof body.score === 'number' && body.score > 0) {
+      patch.score = Math.min(100, Math.max(0, Math.round(body.score)));
+      patch.grade = gradeForScore(Number(patch.score));
+    } else {
+      const s = scoreLead(orgId, item);
+      patch.score = s.score;
+      patch.grade = s.grade;
+    }
+    if (!item.owner_id) {
+      const owner = pickLeadOwner(orgId);
+      if (owner) patch.owner_id = owner;
+    }
+    return patch;
+  },
+  decorateUpdate: (orgId, item) => {
+    // Signals may have changed (contact linked, source edited, notes added):
+    // recompute deterministically so score/grade never go stale.
+    const s = scoreLead(orgId, item);
+    return { score: s.score, grade: s.grade };
+  },
 });
 registerCrud({
   base: '/opportunities', repoObj: opportunitiesRepo, event: 'opportunity.created',
-  fields: ['pipeline_id', 'name', 'contact_id', 'company_id', 'stage', 'amount', 'probability', 'owner_id', 'close_date', 'custom_fields'], required: ['name'],
+  fields: ['pipeline_id', 'name', 'contact_id', 'company_id', 'stage', 'amount', 'probability', 'owner_id', 'close_date', 'forecast_category', 'custom_fields'], required: ['name'],
 });
 registerCrud({
   base: '/tasks', repoObj: tasksRepo, event: 'task.created',
@@ -132,6 +188,8 @@ registerCrud({
 registerCrud({
   base: '/tickets', repoObj: ticketsRepo, event: 'ticket.created',
   fields: ['number', 'contact_id', 'subject', 'description', 'status', 'priority', 'channel', 'assigned_to'],
+  decorate: (_orgId, item) => ({ sla_due_at: slaDueAt(item.priority) }),
+  decorateUpdate: (_orgId, item, body) => (body.priority !== undefined ? { sla_due_at: slaDueAt(item.priority) } : undefined),
 });
 registerCrud({
   base: '/products', repoObj: productsRepo, event: 'product.created',
@@ -143,16 +201,136 @@ registerCrud({
 });
 registerCrud({
   base: '/campaigns', repoObj: campaignsRepo, event: 'campaign.created',
-  fields: ['name', 'channel', 'status', 'audience', 'schedule'], required: ['name'],
+  fields: ['name', 'channel', 'status', 'audience', 'schedule', 'budget', 'expected_revenue', 'actual_cost'], required: ['name'],
 });
 registerCrud({
   base: '/pipelines', repoObj: pipelinesRepo,
   fields: ['name', 'stages'], required: ['name'],
 });
+/* Activity timeline MUST be registered before GET /activities/:id. */
+crmRouter.get('/activities/timeline', requireUser, requireOrg, asyncHandler(async (req, res) => {
+  const relatedType = String(req.query.related_type || '');
+  const relatedId = String(req.query.related_id || '');
+  if (!relatedType || !relatedId) throw badRequest('related_type and related_id are required');
+  const db = getDb();
+  const items = db.prepare(
+    `SELECT * FROM activities WHERE org_id = ? AND related_type = ? AND related_id = ?
+     ORDER BY COALESCE(done_at, due_at, created_at) DESC, created_at DESC LIMIT 200`,
+  ).all(req.org!.id, relatedType, relatedId);
+  const open = (items as Array<Record<string, unknown>>).filter((a) => !a.done_at && a.due_at);
+  json(res, 200, { items, open_followups: open.length });
+}));
+
 registerCrud({
   base: '/activities', repoObj: activitiesRepo,
-  fields: ['type', 'subject', 'body', 'related_type', 'related_id', 'owner_id'],
+  fields: ['type', 'subject', 'body', 'related_type', 'related_id', 'owner_id', 'due_at', 'done_at'],
 });
+
+/* ---------------- Sales engine: pipeline, forecast, reports ---------------- */
+
+crmRouter.get('/pipeline/board', requireUser, requireOrg, asyncHandler(async (req, res) => {
+  const pipelineId = req.query.pipeline_id ? String(req.query.pipeline_id) : undefined;
+  json(res, 200, pipelineBoard(req.org!.id, pipelineId));
+}));
+
+crmRouter.get('/forecast', requireUser, requireOrg, asyncHandler(async (req, res) => {
+  const { byOwner, byCategory } = forecastByOwner(req.org!.id);
+  json(res, 200, { by_owner: byOwner, by_category: byCategory });
+}));
+
+crmRouter.get('/reports/summary', requireUser, requireOrg, asyncHandler(async (req, res) => {
+  const entity = String(req.query.entity || 'opportunities');
+  const groupBy = String(req.query.group_by || (entity === 'leads' ? 'status' : entity === 'tickets' ? 'status' : 'stage'));
+  const report = groupedReport(req.org!.id, entity, groupBy);
+  if (!report) throw badRequest('entity/group_by combination is not supported');
+  json(res, 200, report);
+}));
+
+/* ---------------- Lead rescoring ---------------- */
+
+crmRouter.post('/leads/:id/rescore', requireUser, requireOrg, requireCap('edit_crm'), asyncHandler(async (req, res) => {
+  const orgId = req.org!.id;
+  const lead = leadsRepo.get(orgId, req.params.id) as Record<string, unknown> | undefined;
+  if (!lead) throw notFound('Lead not found in this workspace');
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  let patch: Record<string, unknown>;
+  if (typeof body.score === 'number') {
+    const score = Math.min(100, Math.max(0, Math.round(body.score)));
+    patch = { score, grade: gradeForScore(score) };
+  } else {
+    const s = scoreLead(orgId, lead);
+    patch = { score: s.score, grade: s.grade };
+  }
+  const updated = leadsRepo.update(orgId, req.params.id, patch);
+  recordAudit({ orgId, userId: req.user!.id, action: 'lead.rescored', entity: 'leads', entityId: req.params.id, meta: patch });
+  json(res, 200, { item: updated });
+}));
+
+/* ---------------- Contact merge ---------------- */
+
+crmRouter.post('/contacts/:id/merge', requireUser, requireOrg, requireCap('edit_crm'), asyncHandler(async (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const keepId = String(body.keep_id || '');
+  if (!keepId || keepId === req.params.id) throw badRequest('keep_id (a different contact) is required');
+  const merged = mergeContacts(req.org!.id, keepId, req.params.id);
+  if (!merged) throw notFound('Source or target contact not found in this workspace');
+  recordAudit({ orgId: req.org!.id, userId: req.user!.id, action: 'contact.merged', entity: 'contacts', entityId: req.params.id, meta: { keep_id: keepId } });
+  json(res, 200, { item: merged });
+}));
+
+/* ---------------- Campaign membership & stats ---------------- */
+
+crmRouter.get('/campaigns/:id/members', requireUser, requireOrg, asyncHandler(async (req, res) => {
+  const campaign = campaignsRepo.get(req.org!.id, req.params.id);
+  if (!campaign) throw notFound('Campaign not found in this workspace');
+  json(res, 200, { items: listCampaignMembers(req.org!.id, req.params.id) });
+}));
+
+crmRouter.post('/campaigns/:id/members', requireUser, requireOrg, requireCap('edit_crm'), asyncHandler(async (req, res) => {
+  const campaign = campaignsRepo.get(req.org!.id, req.params.id);
+  if (!campaign) throw notFound('Campaign not found in this workspace');
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const memberType = String(body.member_type || '');
+  const memberId = String(body.member_id || '');
+  if (!['contact', 'lead'].includes(memberType) || !memberId) throw badRequest('member_type (contact|lead) and member_id are required');
+  const member = addCampaignMember(req.org!.id, req.params.id, memberType, memberId, String(body.status || 'sent'));
+  recordAudit({ orgId: req.org!.id, userId: req.user!.id, action: 'campaign.member_added', entity: 'campaigns', entityId: req.params.id, meta: { member_type: memberType, member_id: memberId } });
+  json(res, 201, { item: member });
+}));
+
+crmRouter.patch('/campaigns/:id/members/:memberId', requireUser, requireOrg, requireCap('edit_crm'), asyncHandler(async (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const status = String(body.status || '');
+  if (!status) throw badRequest('status is required');
+  const db = getDb();
+  const r = db.prepare('UPDATE campaign_members SET status = ?, updated_at = ? WHERE org_id = ? AND campaign_id = ? AND id = ?')
+    .run(status, now(), req.org!.id, req.params.id, req.params.memberId);
+  if (!r.changes) throw notFound('Campaign member not found');
+  const item = db.prepare('SELECT * FROM campaign_members WHERE org_id = ? AND id = ?').get(req.org!.id, req.params.memberId);
+  json(res, 200, { item });
+}));
+
+crmRouter.delete('/campaigns/:id/members/:memberId', requireUser, requireOrg, requireCap('edit_crm'), asyncHandler(async (req, res) => {
+  const r = getDb().prepare('DELETE FROM campaign_members WHERE org_id = ? AND campaign_id = ? AND id = ?')
+    .run(req.org!.id, req.params.id, req.params.memberId);
+  if (!r.changes) throw notFound('Campaign member not found');
+  json(res, 200, { ok: true });
+}));
+
+crmRouter.get('/campaigns/:id/stats', requireUser, requireOrg, asyncHandler(async (req, res) => {
+  const campaign = campaignsRepo.get(req.org!.id, req.params.id) as Record<string, unknown> | undefined;
+  if (!campaign) throw notFound('Campaign not found in this workspace');
+  json(res, 200, campaignStats(req.org!.id, campaign));
+}));
+
+/* ---------------- Activity completion ---------------- */
+
+crmRouter.post('/activities/:id/complete', requireUser, requireOrg, requireCap('edit_crm'), asyncHandler(async (req, res) => {
+  const item = activitiesRepo.get(req.org!.id, req.params.id) as Record<string, unknown> | undefined;
+  if (!item) throw notFound('Activity not found in this workspace');
+  const updated = activitiesRepo.update(req.org!.id, req.params.id, { done_at: now() });
+  json(res, 200, { item: updated });
+}));
 
 /* ---------------- Custom fields ---------------- */
 crmRouter.get('/custom-fields', requireUser, requireOrg, asyncHandler(async (req, res) => {
@@ -270,15 +448,17 @@ crmRouter.get('/notifications', requireUser, requireOrg, asyncHandler(async (req
   const overdueTasks = allTasks.filter((t) => t.due_date && Number(t.due_date) < ts && t.status !== 'done');
   const dueSoonTasks = allTasks.filter((t) => t.due_date && Number(t.due_date) >= ts && Number(t.due_date) <= ts + 48 * 60 * 60 * 1000 && t.status !== 'done');
   const highTickets = ticketsRepo.list(orgId, { status: 'open', limit: 50 }).filter((t) => t.priority === 'high');
+  const slaBreaches = breachedTickets(orgId);
   const pendingApprovals = listApprovals(orgId, 'pending');
   const items = [
     ...overdueTasks.map((t) => ({ kind: 'overdue_task', title: String(t.title || ''), id: t.id, due_date: t.due_date, priority: t.priority })),
     ...dueSoonTasks.map((t) => ({ kind: 'due_soon_task', title: String(t.title || ''), id: t.id, due_date: t.due_date, priority: t.priority })),
     ...highTickets.map((t) => ({ kind: 'high_priority_ticket', title: String(t.subject || t.number || ''), id: t.id, priority: t.priority })),
+    ...slaBreaches.map((t) => ({ kind: 'sla_breach', title: String(t.subject || t.number || ''), id: t.id, priority: t.priority, sla_due_at: t.sla_due_at })),
     ...pendingApprovals.map((a) => ({ kind: 'pending_approval', title: String(a.type || 'Approval'), id: a.id, expires_at: (a as Record<string, unknown>).expires_at ?? null })),
   ];
   json(res, 200, {
-    counts: { overdueTasks: overdueTasks.length, dueSoonTasks: dueSoonTasks.length, highTickets: highTickets.length, pendingApprovals: pendingApprovals.length, total: items.length },
+    counts: { overdueTasks: overdueTasks.length, dueSoonTasks: dueSoonTasks.length, highTickets: highTickets.length, slaBreaches: slaBreaches.length, pendingApprovals: pendingApprovals.length, total: items.length },
     items,
   });
 }));

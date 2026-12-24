@@ -16,7 +16,7 @@
  * Restore:
  *  1. Stop the server.
  *  2. Copy the backup over DATABASE_PATH (delete stale -wal/-shm files).
- *  3. Start the server; /api/ready must report schemaVersion >= 3.
+ *  3. Start the server; /api/ready must report schemaVersion >= 4.
  *  4. Optionally run: node -e "import('node:sqlite').then(m=>{const d=new m.DatabaseSync(process.env.DATABASE_PATH);console.log(d.prepare('PRAGMA integrity_check').get())})"
  *
  * For PostgreSQL production: use `pg_dump -Fc "$DATABASE_URL" > backup.dump`

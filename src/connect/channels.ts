@@ -253,6 +253,73 @@ function genericAdapter(type: string): ChannelAdapter {
   };
 }
 
+/* ---------------- Slack (real Bot API) ---------------- */
+
+async function slackSend(integration: Integration, to: string, text: string): Promise<DeliveryResult> {
+  const credentials = jsonGet<Record<string, unknown>>(integration.credentials, {});
+  const token = (typeof credentials.bot_token === 'string' && credentials.bot_token) || config.slack.botToken;
+  if (!token) {
+    return {
+      delivered: false,
+      status: 'pending_credentials',
+      detail: 'Slack bot token is not configured for this integration (set credentials.bot_token or SLACK_BOT_TOKEN).',
+    };
+  }
+  try {
+    const res = await fetch('https://slack.com/api/chat.postMessage', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ channel: to, text }),
+      signal: AbortSignal.timeout(20000),
+    });
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+    if (!res.ok || !data.ok) {
+      return { delivered: false, status: 'failed', detail: `Slack API ${res.status}: ${data.error || res.statusText}` };
+    }
+    return { delivered: true, status: 'sent', detail: 'Delivered via Slack chat.postMessage' };
+  } catch (e) {
+    return { delivered: false, status: 'failed', detail: `Slack request failed: ${e instanceof Error ? e.message : String(e)}` };
+  }
+}
+
+const slackAdapter: ChannelAdapter = { type: 'slack', send: slackSend };
+
+/** Verify Slack's v0 request signature: HMAC-SHA256 over `v0:<ts>:<rawBody>`. */
+export function verifySlackSignature(signingSecret: string, timestamp: string, rawBody: string, signature: string): boolean {
+  if (!signingSecret || !timestamp || !signature) return false;
+  const ts = Number(timestamp);
+  if (!Number.isFinite(ts)) return false;
+  if (Math.abs(Date.now() / 1000 - ts) > 300) return false;
+  const expected = 'v0=' + crypto.createHmac('sha256', signingSecret).update(`v0:${timestamp}:${rawBody}`).digest('hex');
+  const a = Buffer.from(expected);
+  const b = Buffer.from(signature);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+export interface SlackInbound {
+  channel: string;
+  user: string;
+  text: string;
+}
+
+/** Parse a Slack Events API payload into a normalized inbound message.
+ * Returns null for bot messages, subtypes we ignore, and non-message events. */
+export function parseSlackEvent(payload: unknown): SlackInbound | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const body = payload as Record<string, unknown>;
+  if (body.type !== 'event_callback') return null;
+  const event = (body.event || {}) as Record<string, unknown>;
+  const type = String(event.type || '');
+  if (type !== 'message' && type !== 'app_mention') return null;
+  if (event.bot_id || event.subtype === 'bot_message' || event.subtype) return null;
+  const channel = String(event.channel || '');
+  const user = String(event.user || '');
+  let text = String(event.text || '').trim();
+  text = text.replace(/^<@[A-Za-z0-9]+>\s*/, '').trim();
+  if (!channel || !user || !text) return null;
+  return { channel, user, text };
+}
+
 const ADAPTERS: Record<string, ChannelAdapter> = {
   whatsapp: whatsappAdapter,
   telegram: telegramAdapter,
@@ -261,6 +328,7 @@ const ADAPTERS: Record<string, ChannelAdapter> = {
   messenger: facebookAdapter,
   instagram: instagramAdapter,
   webhook: webhookAdapter,
+  slack: slackAdapter,
   test: testAdapter,
   web_chat: testAdapter,
 };

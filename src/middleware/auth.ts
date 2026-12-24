@@ -3,6 +3,7 @@ import { verifySession } from '../core/auth.js';
 import { parseCookies } from '../core/api.js';
 import { getUserById } from '../models/users.js';
 import { getOrgById, getMembership, listUserOrgs } from '../models/orgs.js';
+import { verifyApiToken } from '../models/tokens.js';
 import { isLocale, type Locale } from '../core/i18n.js';
 import type { AppRequest } from '../core/types.js';
 
@@ -49,6 +50,27 @@ export async function contextMiddleware(req: Request, _res: Response, next: Next
             r.org = org;
             r.membership = getMembership(org.id, user.id);
           }
+        }
+      }
+    }
+  }
+
+  // Organization API tokens: Authorization: Bearer enf_… resolves to the
+  // token's tenant + creator user (scopes enforced in requireUser).
+  if (!r.user) {
+    const auth = String(req.headers.authorization || '');
+    const bearer = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+    if (bearer.startsWith('enf_')) {
+      const record = verifyApiToken(bearer);
+      if (record) {
+        const org = getOrgById(record.org_id);
+        const creator = record.created_by ? getUserById(record.created_by) : undefined;
+        const membership = org && creator ? getMembership(org.id, creator.id) : undefined;
+        if (org && creator && membership) {
+          r.user = creator;
+          r.org = org;
+          r.membership = membership;
+          r.apiToken = { id: record.id, name: record.name, scopes: record.scopes };
         }
       }
     }

@@ -1,6 +1,7 @@
 import { getDb } from '../core/db.js';
 import { uid, now, jsonGet, jsonSet } from '../core/util.js';
-import { listWorkflows, getWorkflow, lastWorkflowRunAt, type Workflow } from '../models/platform.js';
+import { listWorkflows, getWorkflow, lastWorkflowRunAt, getIntegrationById, type Workflow } from '../models/platform.js';
+import { getAdapter } from '../connect/channels.js';
 import { config } from '../core/config.js';
 import { runAgentMessage } from '../ai/engine.js';
 import { getInstalledAgent } from '../models/agents.js';
@@ -10,9 +11,13 @@ import { logger } from '../core/logger.js';
 const tasksRepo = repo('tasks');
 const activitiesRepo = repo('activities');
 const leadsRepo = repo('leads');
+const CRM_ENTITY_REPOS: Record<string, ReturnType<typeof repo>> = {
+  leads: repo('leads'), contacts: repo('contacts'), opportunities: repo('opportunities'),
+  tickets: repo('tickets'), tasks: repo('tasks'), companies: repo('companies'),
+};
 
 export interface WorkflowStep {
-  type: 'condition' | 'create_task' | 'create_lead' | 'notify' | 'delegate_agent' | 'action' | 'delay';
+  type: 'condition' | 'create_task' | 'create_lead' | 'notify' | 'delegate_agent' | 'action' | 'delay' | 'update_record' | 'send_webhook';
   title?: string; message?: string; agent_id?: string; tool?: string; input?: Record<string, unknown>;
   ms?: number; ifCondition?: 'true' | 'false';
   check?: { source?: string; field?: string; op?: string; value?: unknown };
@@ -73,6 +78,32 @@ async function executeStep(orgId: string, step: WorkflowStep, triggerData: Recor
         allowDraft: agent.status === 'activated' ? false : true,
       });
       return { ok: res.ok, detail: res.ok ? `Agent ${agent.name} responded (intent: ${res.intent})` : `Agent run blocked: ${res.status}` };
+    }
+    case 'update_record': {
+      const entity = String(step.entity || '');
+      const targetRepo = CRM_ENTITY_REPOS[entity];
+      const triggerRec = (triggerData.data as Record<string, unknown>) || {};
+      const recordId = String(step.record_id || triggerRec.id || '');
+      const fields = (step.fields && typeof step.fields === 'object' ? step.fields : {}) as Record<string, unknown>;
+      if (!targetRepo || !recordId || !Object.keys(fields).length) {
+        return { ok: false, detail: 'update_record needs a CRM entity (leads|contacts|opportunities|tickets|tasks|companies), a record id, and fields.' };
+      }
+      const updated = targetRepo.update(orgId, recordId, fields);
+      return updated
+        ? { ok: true, detail: `Updated ${entity} ${recordId}: ${Object.keys(fields).join(', ')}` }
+        : { ok: false, detail: `Record ${recordId} not found in ${entity}.` };
+    }
+    case 'send_webhook': {
+      const integrationId = String(step.integration_id || '');
+      const integration = integrationId ? getIntegrationById(integrationId) : undefined;
+      if (!integration || integration.org_id !== orgId) {
+        return { ok: false, detail: 'send_webhook integration not found in this workspace.' };
+      }
+      const text = String(step.message || step.text || '');
+      const to = String(step.to || (triggerData.customer as string) || '');
+      if (!text || !to) return { ok: false, detail: 'send_webhook needs message text and a destination (to).' };
+      const delivery = await getAdapter(integration.type).send(integration, to, text);
+      return { ok: delivery.status === 'sent', detail: `Delivery via ${integration.type}: ${delivery.status} — ${delivery.detail}` };
     }
     case 'action': {
       activitiesRepo.create(orgId, { type: 'workflow_action', subject: String(step.title || step.tool || 'action'), body: jsonSet(step.input ?? {}) });

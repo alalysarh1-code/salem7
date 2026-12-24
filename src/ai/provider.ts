@@ -237,6 +237,32 @@ export interface PolishResult {
   modelUsed: string;
 }
 
+/** Embeddings are available when an OpenAI-compatible key is configured
+ * (same key/base URL as chat polish). Without it, knowledge search falls
+ * back to the deterministic keyword scorer. */
+export function embeddingsConfigured(): boolean {
+  return Boolean(config.ai.openaiApiKey) && isSafeOutboundUrl(config.ai.openaiBaseUrl.replace(/\/$/, ''));
+}
+
+export async function embedText(text: string): Promise<number[] | null> {
+  if (!embeddingsConfigured()) return null;
+  const baseUrl = config.ai.openaiBaseUrl.replace(/\/$/, '');
+  try {
+    const res = await fetch(`${baseUrl}/embeddings`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.ai.openaiApiKey}` },
+      body: JSON.stringify({ model: config.ai.embeddingModel, input: text.slice(0, 8000) }),
+      signal: AbortSignal.timeout(20000),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { data?: Array<{ embedding?: number[] }> };
+    const emb = data.data?.[0]?.embedding;
+    return Array.isArray(emb) && emb.length ? emb : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function polishWithMeta(opts: {
   systemInstruction?: string | null;
   userText: string;

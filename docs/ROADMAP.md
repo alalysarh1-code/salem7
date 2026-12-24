@@ -1,0 +1,62 @@
+# ENJAZ FORCE — Path to world-class
+
+This document is the honest product map: where each product stands today,
+what was raised to a world-class bar in the current release, and what the
+remaining tiers look like on the way to Salesforce-class parity. Nothing is
+marketed as "live" until real credentials exist and a real call succeeds.
+
+## Where we are (verified, schema v4)
+
+| Product | State today |
+| --- | --- |
+| AI employees (store + studio) | 17 sector templates, per-employee instructions/policies/tools, bilingual rules engine + optional OpenAI-compatible polish, human approval gate, memory |
+| Knowledge | Tenant-isolated sources, scored keyword search **and** embedding-based semantic search (OpenAI-compatible), best-effort indexing on write |
+| CRM | Contacts/companies/leads/opportunities/tasks/tickets/products/quotations/campaigns/pipelines, custom fields, import/export, global search, audit |
+| Sales execution | Lead scoring + grades (A–D), round-robin ownership by load, Kanban pipeline board, weighted forecast by owner/category, grouped reports |
+| Campaigns | Budgets/expected revenue/actual cost, member management with statuses, conversion stats |
+| Activities | Per-record timeline (call/email/meeting/note/task) with due dates and completion |
+| Data hygiene | Duplicate detection by email/phone, transactional contact merge with reference re-pointing |
+| Service | Tickets with priority-based SLAs (urgent 1h / high 4h / normal 24h / low 72h) and breach notifications |
+| Workforce inbox | Omnichannel threads with status workflow, priority, member assignment, internal notes, approvals with expiry |
+| Automation | Event + schedule triggers, conditions, retries, timeouts, cooperative cancel, dedupe; actions: create task/lead, update any CRM record, delegate to employee, send via any connected channel, notify, delay |
+| Connect | Real adapters: WhatsApp Cloud, Telegram, Messenger, Instagram, Slack (Bot API + signed Events webhook), SMTP email, HMAC-signed generic webhooks (SSRF-guarded), web chat/test |
+| Platform | Multi-tenant isolation, RBAC, org API tokens with read/write scopes, platform admin, audit + security events, bilingual EN/AR UI (RTL/LTR) |
+| Billing | Plans with enforced limits (employees, executions, channels, seats), subscriptions, invoices, manual marking, real Stripe Checkout + signed webhooks |
+| Security | JWT + token-version revocation, lockout, hashed single-use password resets, CSRF/SSRF guards, production config refusal on weak settings |
+| Persistence | SQLite runtime (WAL, schema v4 migrations), PostgreSQL migrations 001–004 verified on PGlite (44 tables) — staged cutover, runtime still SQLite |
+
+## Tier 2 — next (each is a focused release, in priority order)
+
+1. **PostgreSQL runtime cutover** — move repositories behind a driver-agnostic
+   layer; the verified migrations make this mechanical, not speculative.
+2. **Custom objects & apps** — tenant-defined objects with generated CRUD,
+   layouts and permissions (Salesforce's core extensibility promise).
+3. **Visual automation builder + richer trigger/action library** — drag-drop
+   flows, wait steps, loops, external API actions.
+4. **Email sequences & templates** — multi-step cadences tied to campaigns,
+   send-time optimization, bounce handling.
+5. **Semantic everything** — embeddings also for conversation routing,
+   duplicate suggestion and lead-score ML features.
+6. **More channels with real APIs** — Google Calendar (OAuth), Shopify,
+   HubSpot/MCP-style tool servers.
+7. **SSO (SAML/OIDC), SCIM provisioning, IP allowlists** — enterprise gates.
+8. **Marketplace hardening** — paid employee listings, reviews with moderation,
+   revenue share, verified publisher badges.
+
+## Tier 3 — Salesforce-parity horizon (multi-quarter)
+
+Einstein-grade AI (forecasting, next-best-action, auto-summaries), sandbox
+orgs and change sets, multi-currency/multi-org consolidation, territory
+management, partner/community portals, AppExchange-scale ecosystem, and
+per-region data residency. These are deliberately **not** claimed today:
+the architecture (tenancy, events, tokens, migrations) is shaped so each
+one lands as an additive module rather than a rewrite.
+
+## Activation checklist (credentials only — no code changes)
+
+WhatsApp Business approval → `WHATSAPP_*`; Telegram bot → `TELEGRAM_BOT_TOKEN`
+or per-integration token; Meta app review → page tokens; Slack app →
+`SLACK_BOT_TOKEN` + `SLACK_SIGNING_SECRET`; SMTP host → `SMTP_*`;
+Stripe → `BILLING_PROVIDER=stripe` + keys + webhook endpoint; OpenAI →
+`AI_PROVIDER=openai` (+ `OPENAI_EMBEDDING_MODEL` for semantic search).
+See `.env.example` and `docs/INTEGRATIONS.md`.

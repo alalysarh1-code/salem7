@@ -1,7 +1,8 @@
 import { z } from 'zod';
 import { contactsRepo, leadsRepo, opportunitiesRepo, tasksRepo, ticketsRepo, productsRepo, quotationsRepo, companiesRepo } from '../models/repo.js';
 import { repo } from '../models/repo.js';
-import { searchKnowledgeSources } from '../models/agents.js';
+import { searchKnowledgeSources, semanticSearchKnowledge } from '../models/agents.js';
+import { embedText, embeddingsConfigured } from './provider.js';
 import { createApproval } from '../models/agents.js';
 import { now } from '../core/util.js';
 import { config } from '../core/config.js';
@@ -68,10 +69,32 @@ const knowledgeSearch: ToolDef = {
   schema: z.object({ query: z.string().min(1) }),
   async handler(ctx, input) {
     const query = String(input.query || '');
-    const hits = searchKnowledgeSources(ctx.orgId, ctx.agentId, query, 5);
+    const keywordHits = searchKnowledgeSources(ctx.orgId, ctx.agentId, query, 5);
+    // Semantic layer (when an embeddings provider is configured): rank by
+    // cosine similarity, then blend with keyword hits so nothing is lost.
+    let hits = keywordHits;
+    let semantic = false;
+    if (embeddingsConfigured()) {
+      const qEmb = await embedText(query);
+      if (qEmb) {
+        const semHits = semanticSearchKnowledge(ctx.orgId, ctx.agentId, query, qEmb, 5);
+        if (semHits.length) {
+          semantic = true;
+          const seen = new Set<string>();
+          hits = [];
+          for (const h of [...semHits, ...keywordHits]) {
+            const key = `${h.source_id}:${h.excerpt.slice(0, 80)}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            hits.push(h);
+            if (hits.length >= 5) break;
+          }
+        }
+      }
+    }
     return {
       ok: true, tool: 'knowledge_search',
-      data: { query, hits: hits.map((h) => ({ name: h.name, type: h.type, score: h.score, excerpt: h.excerpt })) },
+      data: { query, semantic, hits: hits.map((h) => ({ name: h.name, type: h.type, score: h.score, excerpt: h.excerpt })) },
     };
   },
 };
