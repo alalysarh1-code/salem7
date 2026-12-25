@@ -175,9 +175,12 @@ export function isSafeOutboundUrl(raw: string): boolean {
     const u = new URL(raw);
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
     const h = u.hostname.toLowerCase();
+    // Cloud metadata endpoints are blocked unconditionally, even when the
+    // private-URL opt-in below is enabled for local development.
+    if (h === 'metadata.google.internal' || h === '169.254.169.254') return false;
+    if (config.allowPrivateOutboundUrls) return true;
     if (h === 'localhost' || h === '::1' || h.endsWith('.local') || h.endsWith('.internal')) return false;
     if (/^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h)) return false;
-    if (h === 'metadata.google.internal') return false;
     return true;
   } catch {
     return false;

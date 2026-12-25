@@ -47,7 +47,7 @@ export async function createStripeCheckoutSession(input: StripeCheckoutInput): P
   form.set('metadata[org_id]', input.orgId);
   form.set('metadata[plan_slug]', input.planSlug);
   form.set('payment_intent_data[metadata][invoice_id]', input.invoiceId);
-  const res = await fetch('https://api.stripe.com/v1/checkout/sessions', {
+  const res = await fetch(`${config.billing.stripeApiBaseUrl.replace(/\/$/, '')}/v1/checkout/sessions`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${secretKey}`,

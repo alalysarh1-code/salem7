@@ -47,6 +47,7 @@ export const config = {
   slack: {
     botToken: str('SLACK_BOT_TOKEN'),
     signingSecret: str('SLACK_SIGNING_SECRET'),
+    apiBaseUrl: str('SLACK_API_BASE_URL', 'https://slack.com/api'),
   },
   whatsapp: {
     phoneNumberId: str('WHATSAPP_PHONE_NUMBER_ID'),
@@ -54,6 +55,7 @@ export const config = {
     accessToken: str('WHATSAPP_ACCESS_TOKEN'),
     verifyToken: str('WHATSAPP_WEBHOOK_VERIFY_TOKEN', 'enjaz-webhook-verify'),
     apiVersion: str('WHATSAPP_API_VERSION', 'v19.0'),
+    apiBaseUrl: str('WHATSAPP_API_BASE_URL', 'https://graph.facebook.com'),
   },
   email: { smtpHost: str('EMAIL_SMTP_HOST') },
   smtp: {
@@ -64,21 +66,31 @@ export const config = {
     pass: str('SMTP_PASS'),
     from: str('SMTP_FROM', 'ENJAZ FORCE <no-reply@enjaz.force>'),
   },
-  telegram: { botToken: str('TELEGRAM_BOT_TOKEN') },
+  telegram: {
+    botToken: str('TELEGRAM_BOT_TOKEN'),
+    apiBaseUrl: str('TELEGRAM_API_BASE_URL', 'https://api.telegram.org'),
+  },
   /** At-rest encryption key for stored credentials (falls back to a hash of SESSION_SECRET). */
   encryptionKey: str('ENCRYPTION_KEY'),
   meta: {
     pageAccessToken: str('META_PAGE_ACCESS_TOKEN'),
     verifyToken: str('META_WEBHOOK_VERIFY_TOKEN'),
     apiVersion: str('META_API_VERSION', 'v19.0'),
+    apiBaseUrl: str('META_API_BASE_URL', 'https://graph.facebook.com'),
   },
   billing: {
     provider: str('BILLING_PROVIDER', 'manual'),
     defaultCurrency: str('DEFAULT_CURRENCY', 'USD'),
     stripeSecretKey: str('STRIPE_SECRET_KEY'),
     stripeWebhookSecret: str('STRIPE_WEBHOOK_SECRET'),
+    stripeApiBaseUrl: str('STRIPE_API_BASE_URL', 'https://api.stripe.com'),
   },
   enableSignups: bool('ENABLE_SIGNUPS', true),
+  /** Explicit opt-in for local development/testing: allow outbound calls to
+   * loopback/private hosts (e.g. a local OpenAI-compatible mock). Cloud
+   * metadata endpoints stay blocked unconditionally. Never enable in
+   * production. */
+  allowPrivateOutboundUrls: bool('ALLOW_PRIVATE_OUTBOUND_URLS', false),
 };
 
 export type AppConfig = typeof config;

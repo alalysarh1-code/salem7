@@ -40,7 +40,7 @@ async function whatsappSend(integration: Integration, to: string, text: string):
     };
   }
   try {
-    const res = await fetch(`https://graph.facebook.com/${config.whatsapp.apiVersion}/${phoneNumberId}/messages`, {
+    const res = await fetch(`${config.whatsapp.apiBaseUrl.replace(/\/$/, '')}/${config.whatsapp.apiVersion}/${phoneNumberId}/messages`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       body: JSON.stringify({
@@ -124,7 +124,7 @@ async function telegramSend(integration: Integration, to: string, text: string):
     };
   }
   try {
-    const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+    const res = await fetch(`${config.telegram.apiBaseUrl.replace(/\/$/, '')}/bot${token}/sendMessage`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ chat_id: to, text: text.slice(0, 4096) }),
@@ -176,7 +176,7 @@ async function metaSend(kind: 'facebook' | 'instagram', integration: Integration
     };
   }
   try {
-    const res = await fetch(`https://graph.facebook.com/${config.meta.apiVersion}/me/messages`, {
+    const res = await fetch(`${config.meta.apiBaseUrl.replace(/\/$/, '')}/${config.meta.apiVersion}/me/messages`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       body: JSON.stringify({
@@ -266,7 +266,7 @@ async function slackSend(integration: Integration, to: string, text: string): Pr
     };
   }
   try {
-    const res = await fetch('https://slack.com/api/chat.postMessage', {
+    const res = await fetch(`${config.slack.apiBaseUrl.replace(/\/$/, '')}/chat.postMessage`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       body: JSON.stringify({ channel: to, text }),
