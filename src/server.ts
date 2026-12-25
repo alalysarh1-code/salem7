@@ -58,12 +58,19 @@ export function createApp() {
   app.get('/api/ready', readiness);
   app.get('/readyz', readiness);
 
-  // Rate limits: strict on auth, generous elsewhere.
-  app.use('/api/auth', rateLimit({ windowMs: 60_000, max: 20, keyPrefix: 'auth' }), authRouter);
-  app.use('/api/orgs', rateLimit({ windowMs: 60_000, max: 120, keyPrefix: 'orgs' }), orgsRouter);
-  app.use('/api/crm', rateLimit({ windowMs: 60_000, max: 300, keyPrefix: 'crm' }), crmRouter);
+  // Rate limits: strict on auth, generous elsewhere. Limits are per-IP and
+  // env-tunable (RATE_LIMIT_<SCOPE>_MAX requests/minute) so deployments
+  // behind a trusted proxy/load balancer — where many users share few
+  // egress IPs — can size them deliberately instead of hitting false 429s.
+  const rlMax = (name: string, def: number) => {
+    const v = Number(process.env[name]);
+    return Number.isFinite(v) && v > 0 ? v : def;
+  };
+  app.use('/api/auth', rateLimit({ windowMs: 60_000, max: rlMax('RATE_LIMIT_AUTH_MAX', 20), keyPrefix: 'auth' }), authRouter);
+  app.use('/api/orgs', rateLimit({ windowMs: 60_000, max: rlMax('RATE_LIMIT_ORGS_MAX', 120), keyPrefix: 'orgs' }), orgsRouter);
+  app.use('/api/crm', rateLimit({ windowMs: 60_000, max: rlMax('RATE_LIMIT_CRM_MAX', 300), keyPrefix: 'crm' }), crmRouter);
   app.use('/api/store', storeRouter);
-  app.use('/api/workforce', rateLimit({ windowMs: 60_000, max: 300, keyPrefix: 'wf' }), workforceRouter);
+  app.use('/api/workforce', rateLimit({ windowMs: 60_000, max: rlMax('RATE_LIMIT_WORKFORCE_MAX', 300), keyPrefix: 'wf' }), workforceRouter);
   app.use('/api/automation', automationRouter);
   app.use('/api/connect', connectRouter);
   app.use('/api/billing', billingRouter);
