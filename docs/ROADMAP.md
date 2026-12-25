@@ -13,7 +13,7 @@ marketed as "live" until real credentials exist and a real call succeeds.
 | ENJAZ Digital Employees | Independent specialists (`kind=digital_employee`): 17 sector templates; verified to run **without** ENJAZ CRM (CRM tools hard-blocked when `crm_connected=0`) and to execute real CRM writes when connected; bilingual rules engine + optional OpenAI-compatible polish, human approval gate, memory |
 | Knowledge | Tenant-isolated sources, scored keyword search **and** embedding-based semantic search (OpenAI-compatible), best-effort indexing on write |
 | ENJAZ CRM | Contacts/companies/leads/opportunities/tasks/tickets/products/quotations/campaigns/pipelines, custom fields, import/export, global search, audit, **tenant custom objects** (typed fields incl. references, validated CRUD) and **tenant validation rules** enforced on writes, per-record related-records view |
-| Sales execution | Lead scoring + grades (A–D), round-robin ownership by load, Kanban pipeline board, weighted forecast by owner/category, grouped reports |
+| Sales execution | Lead scoring + grades (A–D), round-robin ownership by load, Kanban pipeline board with drag-and-drop stage moves (optimistic UI + rollback), weighted forecast by owner/category, grouped reports |
 | Campaigns | Budgets/expected revenue/actual cost, member management with statuses, conversion stats |
 | Activities | Per-record timeline (call/email/meeting/note/task) with due dates and completion |
 | Data hygiene | Duplicate detection by email/phone, transactional contact merge with reference re-pointing |
@@ -28,12 +28,9 @@ marketed as "live" until real credentials exist and a real call succeeds.
 
 ## Tier 2 — next (each is a focused release, in priority order)
 
-1. ~~**PostgreSQL runtime cutover**~~ — DONE (v5/v6): async Db facade on both engines; `DATABASE_URL` boots PostgreSQL runtime mode, proven by TCP integration tests — move repositories behind a driver-agnostic
-   layer; the verified migrations make this mechanical, not speculative.
-2. ~~**Custom objects & apps**~~ — DONE (v5/v6): tenant objects with typed fields/references/validated CRUD/**layouts**; generated apps remain Tier 2 — tenant-defined objects with generated CRUD,
-   layouts and permissions (Salesforce's core extensibility promise).
-3. ~~**Visual automation builder + richer trigger/action library**~~ — DONE (v5/v6): node palette + draggable step list, approval/webhook/call_api/**bounded loop** steps (free-form drag canvas remains a later polish) — drag-drop
-   flows, wait steps, loops, external API actions.
+1. ~~**PostgreSQL runtime cutover**~~ — DONE (v5/v6): async Db facade on both engines; `DATABASE_URL` boots PostgreSQL runtime mode, proven by TCP integration + load/multi-instance/restore tests.
+2. ~~**Custom objects & apps**~~ — DONE (v5/v6): tenant objects with typed fields/references/validated CRUD/**layouts**; generated apps remain Tier 2.
+3. ~~**Visual automation builder + richer trigger/action library**~~ — DONE (v5–v7): **full visual canvas** — draggable nodes, port linking (condition true/false branches), zoom/pan/fit, auto-layout, graph validation, node config panel, edit-in-place — executing through the backend graph engine (explicit `next`/`next_true`/`next_false` links, save-time validation, cycle guard); approval/webhook/call_api/**bounded loop** steps.
 4. **Email sequences & templates** — multi-step cadences tied to campaigns,
    send-time optimization, bounce handling.
 5. **Semantic everything** — embeddings also for conversation routing,

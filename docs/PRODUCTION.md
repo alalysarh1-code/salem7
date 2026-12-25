@@ -62,10 +62,33 @@ docker run --rm -p 3000:3000 \
   validation, AI-agent tasks, employee CRM-independence,
   automation approvals/loops, concurrent pool inserts, and cross-tenant
   isolation all verified over HTTP plus raw SQL reads on a separate
-  connection. Still outstanding before very large deployments: sustained
-  load/soak testing against a managed PostgreSQL instance (pooling limits,
-  PgBouncer in front of many app replicas is recommended). SQLite (WAL)
-  remains fully supported for single-node deployments.
+  connection. Load/multi-instance behavior is proven by
+  `tests/postgres-load.test.ts` — TWO real app processes (each with its own
+  pool capped at `PG_POOL_MAX=4`) over one real PostgreSQL engine:
+  shared state across instances; 60 concurrent writes all 201 with zero
+  lost rows (p50≈337ms, p95≈367ms on the in-process WASM engine — treat
+  absolute numbers as indicative only); a 25s sustained soak completing
+  9,664 operations, all 2xx, zero 429/5xx/thrown; migration idempotency
+  across a process restart; and a logical copy of all 48 tables into a
+  freshly-migrated database (zero row-count mismatches) served by a third
+  instance. Still outstanding before very large deployments: the same
+  soak against a **managed** PostgreSQL instance (throughput/latency
+  there, PgBouncer in front of many app replicas recommended,
+  `PG_POOL_MAX` sized per replica). SQLite (WAL) remains fully supported
+  for single-node deployments.
+
+## Backup & restore (PostgreSQL runtime)
+
+Use `pg_dump`/`pg_restore` against `DATABASE_URL` (the test-suite logical
+copy proves data portability; production backups should use pg_dump):
+
+```bash
+pg_dump "$DATABASE_URL" -Fc -f enjaz-backup.dump
+pg_restore -d "$DATABASE_URL" --clean --if-exists enjaz-backup.dump
+```
+
+Restore drills: apply to a scratch database, boot the server against it,
+and verify `/api/ready` + a login + row counts before trusting the backup.
 
 ## Backup & restore (SQLite runtime)
 

@@ -80,8 +80,19 @@ export async function pipelineBoard(orgId: string, pipelineId?: string) {
   const params: unknown[] = pipelineId ? [orgId, pipelineId] : [orgId];
   const rows = await db.prepare(`SELECT * FROM opportunities WHERE org_id = ? ${where} ORDER BY amount DESC`).all(...(params as never[])) as Row[];
   if (!stages.length) {
-    stages = [...new Set(rows.map((r) => String(r.stage || 'Qualification')))];
-    if (!stages.length) stages = ['Qualification', 'Proposal', 'Negotiation', 'Closed Won', 'Closed Lost'];
+    // Default funnel unioned with stages already in use, so empty target
+    // stages still show as drop columns (drag-and-drop needs somewhere to
+    // drop). Present-stage casing wins over the default's casing so existing
+    // deals stay in their column instead of splitting into a twin column.
+    const defaults = ['Qualification', 'Proposal', 'Negotiation', 'Closed Won', 'Closed Lost'];
+    const present = [...new Set(rows.map((r) => String(r.stage || 'Qualification')))];
+    const matched = new Set<string>();
+    stages = defaults.map((dflt) => {
+      const hit = present.find((x) => x.toLowerCase() === dflt.toLowerCase());
+      if (hit) { matched.add(hit); return hit; }
+      return dflt;
+    });
+    for (const x of present) if (!matched.has(x)) stages.push(x);
   }
   const columns = stages.map((stage) => {
     const items = rows.filter((r) => String(r.stage || 'Qualification') === stage);

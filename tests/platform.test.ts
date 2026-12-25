@@ -792,6 +792,28 @@ describe('world-class upgrades', () => {
     expect(badReport.status).toBe(400);
   });
 
+  it('default pipeline board shows the full funnel incl. empty drop stages (drag-and-drop targets)', async () => {
+    const board = await orgA.get('/api/crm/pipeline/board');
+    expect(board.status).toBe(200);
+    const stageNames = board.data.columns.map((c: any) => String(c.stage).toLowerCase());
+    for (const dflt of ['qualification', 'proposal', 'negotiation', 'closed won', 'closed lost']) {
+      expect(stageNames).toContain(dflt);
+    }
+    const total = board.data.columns.reduce((n: number, c: any) => n + c.count, 0);
+    const list = await orgA.get('/api/crm/opportunities?limit=300');
+    expect(total).toBe(list.data.total ?? list.data.items.length);
+    // Moving a deal into an initially-empty stage (what drag-and-drop sends)
+    // must land it in that stage's column, never in a catch-all bucket.
+    const anyOpp = (list.data.items || []).find((o: any) => String(o.stage || '').toLowerCase() !== 'negotiation');
+    expect(anyOpp).toBeTruthy();
+    const moved = await orgA.patch(`/api/crm/opportunities/${anyOpp.id}`, { stage: 'Negotiation' });
+    expect(moved.status).toBe(200);
+    const board2 = await orgA.get('/api/crm/pipeline/board');
+    const neg = board2.data.columns.find((c: any) => String(c.stage).toLowerCase() === 'negotiation');
+    expect(neg.count).toBeGreaterThanOrEqual(1);
+    expect(neg.items.some((o: any) => o.id === anyOpp.id)).toBe(true);
+  });
+
   it('runs campaigns with members and conversion stats', async () => {
     const camp = await orgA.post('/api/crm/campaigns', { name: 'WC Launch', channel: 'email', budget: 1000, expected_revenue: 9000, actual_cost: 200 });
     expect(camp.status).toBe(201);

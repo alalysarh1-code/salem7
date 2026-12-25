@@ -16,6 +16,35 @@ ENJAZ Connect is the centralized integrations layer. Every tenant connects chann
 | Email | **Real SMTP adapter** (nodemailer); sensitive sends go through human approval first | `SMTP_HOST`/`SMTP_PORT`/`SMTP_USER`/`SMTP_PASS`/`SMTP_FROM` server env |
 | Calendar / E-commerce / Accounting | Registry + config + event model | Provider credentials per system |
 
+## Verification status (what was actually tested, and how)
+
+The adapters above call the real vendor API shapes. Their client-side
+behavior is covered by automated tests (`tests/integrations.test.ts`)
+against **protocol-faithful local stand-ins** — loopback servers that
+implement the exact request/response contracts of each vendor (auth
+headers, payload fields, success/error bodies), plus a minimal SMTP
+server for the nodemailer dialogue. Verified there: WhatsApp send +
+error mapping + honest `pending_credentials`; Telegram send; Slack
+`chat.postMessage`; Meta Send API; real SMTP delivery; Stripe checkout
+creation and the full subscribe → checkout → **signed webhook → invoice
+paid** HTTP flow (bad signatures rejected); OpenAI-compatible chat
+polish + embeddings; and an automation `send_webhook` step delivering
+through the Telegram adapter end-to-end.
+
+**Not yet verified against the live vendor services** — that requires
+real credentials (Meta app/token + phone number id, Telegram bot token,
+Slack bot token + signing secret, SMTP account, OpenAI-compatible key,
+Stripe test-mode key + webhook secret). Nothing above should be read as
+a live-service pass until those smoke tests run with real keys.
+
+Provider endpoints are env-overridable (`WHATSAPP_API_BASE_URL`,
+`TELEGRAM_API_BASE_URL`, `META_API_BASE_URL`, `SLACK_API_BASE_URL`,
+`STRIPE_API_BASE_URL`, `OPENAI_BASE_URL`) for proxies/gateways and for
+the local test doubles; defaults are the public vendor endpoints.
+`ALLOW_PRIVATE_OUTBOUND_URLS=true` additionally permits loopback/private
+provider hosts for local development (cloud metadata endpoints remain
+blocked); never enable it in production.
+
 ## WhatsApp Business Platform (priority channel)
 
 ### What is implemented
