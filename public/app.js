@@ -53,6 +53,8 @@ const bi = (en, ar) => (isAr() && ar ? ar : en || ar || '');
 function toast(msg, kind) {
   const el = document.createElement('div');
   el.className = 'toast ' + (kind || '');
+  el.setAttribute('role', kind === 'err' ? 'alert' : 'status');
+  el.setAttribute('aria-live', kind === 'err' ? 'assertive' : 'polite');
   el.textContent = msg;
   $('#toastRoot').appendChild(el);
   setTimeout(() => el.remove(), 4200);
@@ -84,11 +86,26 @@ function badge(status) {
   return `<span class="badge ${cls}">${esc(status || '—')}</span>`;
 }
 
+let lastModalFocus = null;
 function openModal(html) {
-  $('#modalRoot').innerHTML = `<div class="modal-back" id="modalBack"><div class="modal">${html}</div></div>`;
+  lastModalFocus = document.activeElement;
+  $('#modalRoot').innerHTML = `<div class="modal-back" id="modalBack"><div class="modal" role="dialog" aria-modal="true">${html}</div></div>`;
   $('#modalBack').addEventListener('mousedown', (e) => { if (e.target.id === 'modalBack') closeModal(); });
+  const first = $('#modalRoot').querySelector('input, select, textarea, button:not(#mClose)');
+  if (first) first.focus();
 }
-function closeModal() { $('#modalRoot').innerHTML = ''; }
+function closeModal() {
+  $('#modalRoot').innerHTML = '';
+  if (lastModalFocus && typeof lastModalFocus.focus === 'function') lastModalFocus.focus();
+  lastModalFocus = null;
+}
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && $('#modalRoot').innerHTML) closeModal();
+});
+window.addEventListener('unhandledrejection', (e) => {
+  const msg = e.reason && e.reason.message ? e.reason.message : String(e.reason || '');
+  if (msg) toast((isAr() ? 'حدث خطأ: ' : 'Something went wrong: ') + msg, 'err');
+});
 function formModal(title, fieldsHtml, onSubmit, submitLabel) {
   openModal(`<h3>${esc(title)}</h3><form id="modalForm">${fieldsHtml}<div class="modal-foot"><button type="button" class="btn ghost" id="mCancel">${esc(t('cancel'))}</button><button type="submit" class="btn primary">${esc(submitLabel || t('save'))}</button></div></form><p class="form-error" id="mError"></p>`);
   $('#mCancel').onclick = closeModal;

@@ -279,3 +279,8 @@ textarea:focus-visible, [tabindex]:focus-visible {
 .pipe-card{cursor:grab}
 .pipe-card:active{cursor:grabbing}
 .pipe-card.dragging{opacity:.45}
+
+@media (max-width: 640px) {
+  .wf-canvas{height:340px}
+  .wf-node{width:180px}
+}
