@@ -37,12 +37,12 @@ docker run --rm -p 3000:3000 \
 
 - **Current runtime:** SQLite via the built-in `node:sqlite` driver (WAL,
   foreign keys, busy timeout), with versioned idempotent migrations applied
-  on boot (`schema_migrations`, currently v5: `users.token_version`,
+  on boot (`schema_migrations`, currently v6: `users.token_version`,
   `agent_approvals.expires_at`, `agent_executions.provider/model`,
-  `login_attempts`); v3 adds `password_resets` (hashed, single-use reset tokens); v4 adds campaign members/economics, activity scheduling, lead grades, forecast categories, ticket SLAs, inbox assignment + thread notes, knowledge embeddings, and API tokens; v5 adds the four-product architecture (agent `kind`/`crm_connected`, workflow/agent version snapshots, idempotent runs, custom objects, validation rules).
+  `login_attempts`); v3 adds `password_resets` (hashed, single-use reset tokens); v4 adds campaign members/economics, activity scheduling, lead grades, forecast categories, ticket SLAs, inbox assignment + thread notes, knowledge embeddings, and API tokens; v5 adds the four-product architecture (agent `kind`/`crm_connected`, workflow/agent version snapshots, idempotent runs, custom objects, validation rules); v6 adds custom-object layouts.
 - **PostgreSQL runtime (when `DATABASE_URL` is set):**
   `db/migrations/postgres/001_initial.sql` contains the full PostgreSQL
-  schema (49 tables, migrations v1–v5). With `DATABASE_URL` set, startup
+  schema (49 tables, migrations v1–v6). With `DATABASE_URL` set, startup
   applies the migrations and flips the server into PostgreSQL runtime mode
   (`src/core/postgres.ts`): repositories run over the `pg` pool through a
   compatibility facade, while SQLite remains the zero-config dev/test
@@ -51,14 +51,21 @@ docker run --rm -p 3000:3000 \
 
   ```bash
   node scripts/verify-postgres-migration.mjs
-  # [pg] tables=49 migrations=1,2,3,4,5 users.token_version=1
+  # [pg] tables=49 migrations=1,2,3,4,5,6 users.token_version=1
   ```
 
-  Honesty note: the PostgreSQL runtime facade executes the same repository
-  SQL over the pool (verified migrations + boot path), but full-scale
-  load/concurrency/soak testing against a managed PostgreSQL instance is
-  still required before calling large-scale production operation proven.
-  SQLite (WAL) remains fully supported for single-node deployments.
+  Honesty note: all repositories now run on a shared async `Db` facade
+  (SQLite in-process for dev/tests; PostgreSQL pool in production mode) and
+  the PostgreSQL runtime is proven end-to-end by
+  `tests/postgres-runtime.test.ts` — a real PostgreSQL engine served over
+  its TCP wire protocol, with registration, CRM CRUD, custom objects,
+  validation, AI-agent tasks, employee CRM-independence,
+  automation approvals/loops, concurrent pool inserts, and cross-tenant
+  isolation all verified over HTTP plus raw SQL reads on a separate
+  connection. Still outstanding before very large deployments: sustained
+  load/soak testing against a managed PostgreSQL instance (pooling limits,
+  PgBouncer in front of many app replicas is recommended). SQLite (WAL)
+  remains fully supported for single-node deployments.
 
 ## Backup & restore (SQLite runtime)
 

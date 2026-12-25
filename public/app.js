@@ -407,7 +407,10 @@ async function viewCrm(v) {
     const d = await api(`/api/crm/custom-objects/${encodeURIComponent(slug)}/records`);
     const obj = d.object || {};
     const fields = obj.fields || [];
-    const rows = (d.items || []).map((r) => `<div style="border-bottom:1px solid var(--border,#e5e7eb);padding:6px 0"><span class="mono hint">${esc(String(r.id).slice(0, 10))}…</span> ${esc(JSON.stringify(r.data || {}))}</div>`).join('') || `<p class="hint">${esc(isAr() ? 'لا سجلات بعد.' : 'No records yet.')}</p>`;
+    const orderedFields = (obj.layout && Array.isArray(obj.layout.listFields) && obj.layout.listFields.length)
+      ? obj.layout.listFields.map((n) => (obj.fields || []).find((f) => f.name === n)).filter(Boolean)
+      : (obj.fields || []);
+    const rows = (d.items || []).map((r) => `<div style="border-bottom:1px solid var(--border,#e5e7eb);padding:6px 0"><span class="mono hint">${esc(String(r.id).slice(0, 10))}…</span> ${(orderedFields.length ? orderedFields : []).map((f) => `<span class="hint">${esc(f.label || f.name)}:</span> <strong>${esc(String((r.data || {})[f.name] ?? '—'))}</strong>`).join(' · ') || esc(JSON.stringify(r.data || {}))}</div>`).join('') || `<p class="hint">${esc(isAr() ? 'لا سجلات بعد.' : 'No records yet.')}</p>`;
     const formFields = fields.map((f) => fld(f.label || f.name, `<input name="f_${esc(f.name)}" ${f.required ? 'required' : ''} ${f.type === 'number' ? 'type="number" step="any"' : f.type === 'email' ? 'type="email"' : f.type === 'phone' ? 'type="tel"' : f.type === 'date' ? 'type="date"' : f.type === 'boolean' ? 'type="checkbox"' : ''}>`)).join('');
     formFields && openModal(`<h3>${esc(obj.label || slug)} (${esc(String((d.items || []).length))})</h3>${rows}
       <div class="modal-foot"><button class="btn primary" id="coAddRec" type="button">${esc(isAr() ? 'إضافة سجل' : 'Add record')}</button><button class="btn" id="mClose">${esc(t('close'))}</button></div>`);
@@ -1119,8 +1122,11 @@ async function viewAutomation(v) {
             <button class="btn sm" data-node="update_record" type="button">${esc(isAr() ? 'تحديث سجل' : 'Update record')}</button>
             <button class="btn sm" data-node="send_webhook" type="button">${esc(isAr() ? 'إرسال لقناة' : 'Send via channel')}</button>
             <button class="btn sm" data-node="delay" type="button">${esc(isAr() ? 'تأخير' : 'Delay')}</button>
+            <button class="btn sm" data-node="loop" type="button">${esc(isAr() ? 'حلقة (تكرار)' : 'Loop (repeat)')}</button>
           </div></label>
         <label><span>${esc(isAr() ? 'الخطوات (JSON)' : 'Steps (JSON)')}</span><textarea id="wfSteps" rows="7">[]</textarea></label>
+        <div id="wfStepList" aria-label="${esc(isAr() ? 'خطوات سير العمل — اسحب لإعادة الترتيب' : 'Workflow steps — drag to reorder')}" style="margin-bottom:12px"></div>
+        <p class="hint">${esc(isAr() ? 'اسحب الخطوات لإعادة ترتيبها، أو استخدم الأسهم. الحلقة تنفّذ خطواتها الفرعية بعدد مرات محدد (بحد أقصى 25).' : 'Drag steps to reorder, or use the arrows. A loop repeats its child steps a bounded number of times (max 25).')}</p>
         <div class="tag-row" style="margin-bottom:12px">
           <button class="btn sm" data-preset="lead" type="button">${esc(isAr() ? 'قالب: متابعة عميل' : 'Preset: lead follow-up')}</button>
           <button class="btn sm" data-preset="ticket" type="button">${esc(isAr() ? 'قالب: فرز دعم' : 'Preset: ticket triage')}</button>
@@ -1143,7 +1149,7 @@ async function viewAutomation(v) {
     $('#wfName').value = isAr() ? p.name_ar : p.name_en;
     $('#wfTriggerType').value = p.trigger.type === 'event' ? 'event' : p.trigger.type;
     $('#wfEvent').value = p.trigger.event || p.trigger.webhook_secret || '';
-    $('#wfSteps').value = JSON.stringify(p.steps, null, 2);
+    syncStepsArr(p.steps);
   });
   const NODE_TEMPLATES = {
     create_task: { type: 'create_task', title: 'Follow up', priority: 'normal' },
@@ -1155,13 +1161,49 @@ async function viewAutomation(v) {
     update_record: { type: 'update_record', title: 'Update lead', entity: 'leads', match: { status: 'new' }, patch: { status: 'working' } },
     send_webhook: { type: 'send_webhook', title: 'Send to channel', integration_id: '', text: 'Hello from ENJAZ Automation' },
     delay: { type: 'delay', title: 'Wait 5 minutes', ms: 300000 },
+    loop: { type: 'loop', title: 'Repeat follow-up', times: 3, steps: [{ type: 'create_task', title: 'Repeated follow-up', priority: 'normal' }] },
   };
   $$('[data-node]', v).forEach((b) => b.onclick = () => {
     let arr = []; try { arr = JSON.parse($('#wfSteps').value || '[]'); } catch (e) { arr = []; }
     if (!Array.isArray(arr)) arr = [];
     arr.push({ ...NODE_TEMPLATES[b.dataset.node] });
-    $('#wfSteps').value = JSON.stringify(arr, null, 2);
+    syncStepsArr(arr);
   });
+  function readStepsArr() { try { const a = JSON.parse($('#wfSteps').value || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; } }
+  function syncStepsArr(arr) { $('#wfSteps').value = JSON.stringify(arr, null, 2); renderStepList(); }
+  function renderStepList() {
+    const host = $('#wfStepList'); if (!host) return;
+    const arr = readStepsArr();
+    if (!arr.length) { host.innerHTML = `<p class="hint">${esc(isAr() ? 'لا خطوات بعد — أضف عقداً من اللوحة أعلاه.' : 'No steps yet — add nodes from the palette above.')}</p>`; return; }
+    host.innerHTML = arr.map((st, i) => `<div class="wf-step" draggable="true" data-idx="${i}" style="display:flex;gap:8px;align-items:center;border:1px solid var(--border,#e5e7eb);border-radius:8px;padding:6px 10px;margin-bottom:6px;background:var(--card,#fff)">
+      <span aria-hidden="true" style="cursor:grab;opacity:.6">⠿</span>
+      <span class="badge">${esc(st.type || '?')}</span>
+      <strong style="flex:1">${esc(st.title || st.type || '')}</strong>
+      <button class="btn sm ghost" data-step-up="${i}" type="button" aria-label="${esc(isAr() ? 'نقل لأعلى' : 'Move up')}">↑</button>
+      <button class="btn sm ghost" data-step-down="${i}" type="button" aria-label="${esc(isAr() ? 'نقل لأسفل' : 'Move down')}">↓</button>
+      <button class="btn sm danger" data-step-del="${i}" type="button" aria-label="${esc(isAr() ? 'حذف الخطوة' : 'Delete step')}">✕</button>
+    </div>`).join('');
+    $$('[data-step-up]', host).forEach((b) => b.onclick = () => { const a = readStepsArr(); const i = Number(b.dataset.stepUp); if (i > 0) { [a[i - 1], a[i]] = [a[i], a[i - 1]]; syncStepsArr(a); } });
+    $$('[data-step-down]', host).forEach((b) => b.onclick = () => { const a = readStepsArr(); const i = Number(b.dataset.stepDown); if (i < a.length - 1) { [a[i + 1], a[i]] = [a[i], a[i + 1]]; syncStepsArr(a); } });
+    $$('[data-step-del]', host).forEach((b) => b.onclick = () => { const a = readStepsArr(); a.splice(Number(b.dataset.stepDel), 1); syncStepsArr(a); });
+    $$('.wf-step', host).forEach((el) => {
+      el.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/plain', el.dataset.idx); });
+      el.addEventListener('dragover', (e) => { e.preventDefault(); });
+      el.addEventListener('drop', (e) => {
+        e.preventDefault();
+        const from = Number(e.dataTransfer.getData('text/plain'));
+        const to = Number(el.dataset.idx);
+        if (!Number.isFinite(from) || from === to) return;
+        const a = readStepsArr();
+        const [moved] = a.splice(from, 1);
+        a.splice(to, 0, moved);
+        syncStepsArr(a);
+      });
+    });
+  }
+  renderStepList();
+  const wfStepsEl = $('#wfSteps');
+  if (wfStepsEl) wfStepsEl.addEventListener('change', renderStepList);
   $('#wfCreate').onclick = async () => {
     const name = $('#wfName').value.trim();
     if (!name) return toast(isAr() ? 'أدخل اسم سير العمل' : 'Enter a workflow name', 'err');

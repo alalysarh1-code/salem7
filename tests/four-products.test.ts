@@ -97,6 +97,7 @@ describe('A — CRM: custom objects, validation rules, related records', () => {
 
     const obj = await orgA.post('/api/crm/custom-objects', {
       label: 'Shipments',
+      layout: { listFields: ['tracking_code', 'weight_kg'] },
       fields: [
         { name: 'tracking_code', label: 'Tracking code', type: 'text', required: true },
         { name: 'weight_kg', label: 'Weight', type: 'number' },
@@ -105,6 +106,7 @@ describe('A — CRM: custom objects, validation rules, related records', () => {
     });
     expect(obj.status).toBe(201);
     expect(obj.data.item.slug).toBe('shipments');
+    expect(obj.data.item.layout.listFields).toEqual(['tracking_code', 'weight_kg']);
 
     const ok = await orgA.post('/api/crm/custom-objects/shipments/records', {
       data: { tracking_code: 'TRK-1', weight_kg: 2.5, primary_contact: contactA },
@@ -309,6 +311,28 @@ describe('E — ENJAZ Automation: approval pause/resume, idempotency, signed web
     expect(r1.data.runId).toBe(r2.data.runId);
   });
 
+  it('executes a bounded loop step and reports each iteration honestly', async () => {
+    const wf = await orgA.post('/api/automation/workflows', {
+      name: 'Loop follow-up flow',
+      trigger: { type: 'manual' },
+      steps: [
+        { type: 'loop', title: 'Create three reminders', times: 3, steps: [{ type: 'create_task', title: 'Loop reminder task', priority: 'low' }] },
+      ],
+      status: 'active',
+    });
+    expect(wf.status).toBe(201);
+    const before = await orgA.get('/api/crm/tasks?limit=300');
+    const beforeCount = before.data.total ?? before.data.items.length;
+    const run = await orgA.post(`/api/automation/workflows/${wf.data.workflow.id}/run`, {});
+    expect(run.status).toBe(200);
+    expect(run.data.status).toBe('success');
+    const loopEntries = (run.data.log || []).filter((e: any) => e.type === 'loop');
+    expect(loopEntries.length).toBe(3);
+    expect(loopEntries.every((e: any) => e.status === 'success')).toBe(true);
+    const after = await orgA.get('/api/crm/tasks?limit=300');
+    expect(after.data.total ?? after.data.items.length).toBe(beforeCount + 3);
+  });
+
   it('accepts a correctly signed webhook and rejects a bad signature', async () => {
     const wf = await orgA.post('/api/automation/workflows', {
       name: 'Inbound webhook flow',
@@ -414,14 +438,14 @@ describe('H — Resilience & honesty guards', () => {
     const { getDb } = await import('../src/core/db.js');
     const orgs = await orgA.get('/api/auth/me');
     const orgId = orgs.data.org.id;
-    const created = createIntegration(orgId, {
+    const created = await createIntegration(orgId, {
       type: 'whatsapp', provider: 'meta', name: 'WA test',
       credentials: { access_token: 'SUPER-SECRET-TOKEN-123' },
     } as never);
-    const raw = getDb().prepare('SELECT credentials FROM integrations WHERE id = ?').get(created.id) as { credentials: string };
+    const raw = await getDb().prepare('SELECT credentials FROM integrations WHERE id = ?').get(created.id) as { credentials: string };
     expect(raw.credentials).not.toContain('SUPER-SECRET-TOKEN-123');
     expect(raw.credentials).toContain('enc:v1:');
-    const read = getIntegrationById(created.id) as unknown as { credentials: string | { access_token?: string } };
+    const read = await getIntegrationById(created.id) as unknown as { credentials: string | { access_token?: string } };
     const creds = typeof read.credentials === 'string' ? JSON.parse(read.credentials) : read.credentials;
     expect(creds.access_token).toBe('SUPER-SECRET-TOKEN-123');
   });

@@ -422,7 +422,7 @@ describe('production feature wiring', () => {
     expect(pending).toBeTruthy();
 
     const { getDb } = await import('../src/core/db.js');
-    getDb().prepare('UPDATE agent_approvals SET expires_at = ? WHERE id = ?').run(Date.now() - 1000, pending.id);
+    await getDb().prepare('UPDATE agent_approvals SET expires_at = ? WHERE id = ?').run(Date.now() - 1000, pending.id);
     const resolved = await orgA.post(`/api/workforce/approvals/${pending.id}/resolve`, { decision: 'approve' });
     expect(resolved.status).toBe(400);
     expect(JSON.stringify(resolved.data)).toContain('expired');
@@ -497,7 +497,7 @@ describe('production feature wiring', () => {
     const period = new Date().toISOString().slice(0, 7);
     const { getDb } = await import('../src/core/db.js');
     const db = getDb();
-    db.prepare('INSERT INTO usage_records (id, org_id, metric, quantity, cost, period, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    await db.prepare('INSERT INTO usage_records (id, org_id, metric, quantity, cost, period, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
       .run('use_limit_test', orgId, 'agent_executions', 10000, 0, period, Date.now());
     try {
       const r = await orgA.post(`/api/workforce/agents/${agentA}/test`, {
@@ -506,7 +506,7 @@ describe('production feature wiring', () => {
       expect(r.status).toBe(400);
       expect(r.data.status).toBe('plan_limit_exceeded');
     } finally {
-      db.prepare('DELETE FROM usage_records WHERE id = ?').run('use_limit_test');
+      await db.prepare('DELETE FROM usage_records WHERE id = ?').run('use_limit_test');
     }
   });
 
@@ -530,7 +530,7 @@ describe('production feature wiring', () => {
     });
     expect(reg.status).toBe(201);
     const { getDb } = await import('../src/core/db.js');
-    getDb().prepare('UPDATE users SET is_platform_admin = 1 WHERE id = ?').run(reg.data.user.id);
+    await getDb().prepare('UPDATE users SET is_platform_admin = 1 WHERE id = ?').run(reg.data.user.id);
     const login = await admin.post('/api/auth/login', { email: 'platform-admin-test@example.com', password: 'Password123!' });
     expect(login.status).toBe(200);
 
@@ -570,7 +570,7 @@ describe('completion features', () => {
 
     const { getDb } = await import('../src/core/db.js');
     const db = getDb();
-    const rows = db.prepare('SELECT * FROM password_resets WHERE email = ?').all('reset-flow@example.com') as any[];
+    const rows = await db.prepare('SELECT * FROM password_resets WHERE email = ?').all('reset-flow@example.com') as any[];
     expect(rows.length).toBeGreaterThanOrEqual(1);
     expect(rows[0].token_hash).toMatch(/^[a-f0-9]{64}$/);
     expect(rows[0].used_at).toBeNull();
@@ -579,10 +579,10 @@ describe('completion features', () => {
     // exactly as the forgot-password endpoint does before sending).
     const crypto = await import('node:crypto');
     const { createPasswordReset, getUserByEmail } = await import('../src/models/users.js');
-    const user = getUserByEmail('reset-flow@example.com')!;
+    const user = (await getUserByEmail('reset-flow@example.com'))!;
     const token = 'reset-token-from-email-0123456789';
     const hash = crypto.createHash('sha256').update(token).digest('hex');
-    createPasswordReset(user.id, user.email, hash, Date.now() + 3600000);
+    await createPasswordReset(user.id, user.email, hash, Date.now() + 3600000);
 
     const bad = await new Client().post('/api/auth/reset-password', { token: 'wrong-token-value-000', new_password: 'NewSecret123!' });
     expect(bad.status).toBe(400);
@@ -598,7 +598,7 @@ describe('completion features', () => {
 
     const expiredToken = 'expired-reset-token-987654321';
     const expiredHash = crypto.createHash('sha256').update(expiredToken).digest('hex');
-    createPasswordReset(user.id, user.email, expiredHash, Date.now() - 1000);
+    await createPasswordReset(user.id, user.email, expiredHash, Date.now() - 1000);
     const expired = await new Client().post('/api/auth/reset-password', { token: expiredToken, new_password: 'AnotherPass123' });
     expect(expired.status).toBe(400);
 
@@ -611,16 +611,16 @@ describe('completion features', () => {
   it('enforces the plan seats limit on invitations (org B)', async () => {
     const { getDb } = await import('../src/core/db.js');
     const db = getDb();
-    const before = db.prepare("SELECT limits FROM plans WHERE slug = 'starter'").get() as { limits: string };
+    const before = await db.prepare("SELECT limits FROM plans WHERE slug = 'starter'").get() as { limits: string };
     const limits = JSON.parse(before.limits);
     limits.seats = 1;
-    db.prepare("UPDATE plans SET limits = ? WHERE slug = 'starter'").run(JSON.stringify(limits));
+    await db.prepare("UPDATE plans SET limits = ? WHERE slug = 'starter'").run(JSON.stringify(limits));
     try {
       const inv = await orgB.post('/api/orgs/current/invite', { email: 'seat-limit@example.com', role: 'member' });
       expect(inv.status).toBe(403);
       expect(JSON.stringify(inv.data)).toContain('seats');
     } finally {
-      db.prepare("UPDATE plans SET limits = ? WHERE slug = 'starter'").run(before.limits);
+      await db.prepare("UPDATE plans SET limits = ? WHERE slug = 'starter'").run(before.limits);
     }
   });
 
@@ -849,7 +849,7 @@ describe('world-class upgrades', () => {
     expect(due).toBeGreaterThanOrEqual(before + 3.5 * 3600000);
     expect(due).toBeLessThanOrEqual(before + 4.5 * 3600000);
     const { getDb } = await import('../src/core/db.js');
-    getDb().prepare('UPDATE tickets SET sla_due_at = ? WHERE id = ?').run(Date.now() - 1000, t.data.item.id);
+    await getDb().prepare('UPDATE tickets SET sla_due_at = ? WHERE id = ?').run(Date.now() - 1000, t.data.item.id);
     const notes = await orgA.get('/api/crm/notifications');
     expect(notes.data.counts.slaBreaches).toBeGreaterThanOrEqual(1);
     expect(notes.data.items.some((i: any) => i.kind === 'sla_breach' && i.id === t.data.item.id)).toBe(true);
@@ -902,11 +902,11 @@ describe('world-class upgrades', () => {
   it('verifies Slack signatures, answers challenges, and routes messages honestly', async () => {
     const { getDb } = await import('../src/core/db.js');
     const db = getDb();
-    const planRow = db.prepare("SELECT limits FROM plans WHERE slug = 'starter'").get() as { limits: string };
+    const planRow = await db.prepare("SELECT limits FROM plans WHERE slug = 'starter'").get() as { limits: string };
     const limits = JSON.parse(planRow.limits);
     const originalChannels = limits.channels;
     limits.channels = 50;
-    db.prepare("UPDATE plans SET limits = ? WHERE slug = 'starter'").run(JSON.stringify(limits));
+    await db.prepare("UPDATE plans SET limits = ? WHERE slug = 'starter'").run(JSON.stringify(limits));
     try {
       const integ = await orgA.post('/api/connect/integrations', { type: 'slack', name: 'WC Slack', config: { signing_secret: 'wc-slack-secret', agent_id: agentA }, credentials: {} });
       expect(integ.status).toBe(201);
@@ -936,7 +936,7 @@ describe('world-class upgrades', () => {
     } finally {
       const restored = JSON.parse(planRow.limits);
       restored.channels = originalChannels;
-      db.prepare("UPDATE plans SET limits = ? WHERE slug = 'starter'").run(JSON.stringify(restored));
+      await db.prepare("UPDATE plans SET limits = ? WHERE slug = 'starter'").run(JSON.stringify(restored));
     }
   });
 
@@ -968,11 +968,11 @@ describe('world-class upgrades', () => {
       const orgId = me.data.org.id as string;
       const qEmb = await embedText('How long is the warranty?');
       expect(qEmb).toEqual([1, 0, 0]);
-      const hits = semanticSearchKnowledge(orgId, null, 'warranty', qEmb!, 5);
+      const hits = await semanticSearchKnowledge(orgId, null, 'warranty', qEmb!, 5);
       expect(hits.length).toBeGreaterThanOrEqual(1);
       expect(hits[0].name).toBe('Warranty Policy');
       // Keyword fallback still works when embeddings are absent for a source.
-      const kw = searchKnowledgeSources(orgId, null, 'shipping days', 5);
+      const kw = await searchKnowledgeSources(orgId, null, 'shipping days', 5);
       expect(kw.some((h) => h.name === 'Shipping Policy')).toBe(true);
     } finally {
       globalThis.fetch = originalFetch;

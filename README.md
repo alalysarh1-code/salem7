@@ -48,12 +48,12 @@ Override with `DEMO_USER_EMAIL`, `DEMO_USER_PASSWORD`, `DEMO_ADMIN_EMAIL`, `DEMO
 |---|---|---|
 | Runtime | Node.js 22 + TypeScript (strict) | Type-safe services, huge ecosystem, long-term maintainability |
 | HTTP | Express 4 | Stable, minimal, well-understood security surface |
-| Persistence | SQLite via built-in `node:sqlite` (current runtime) | Real relational persistence with **zero native builds**; WAL mode; versioned idempotent migrations (schema v5) on boot. When `DATABASE_URL` is set, the server boots in PostgreSQL runtime mode: migrations 001–004 (49 tables) are applied on startup and repositories execute over the `pg` pool — see [`docs/PRODUCTION.md`](docs/PRODUCTION.md) |
+| Persistence | SQLite via built-in `node:sqlite` (current runtime) | Real relational persistence with **zero native builds**; WAL mode; versioned idempotent migrations (schema v6) on boot. When `DATABASE_URL` is set, the server boots in PostgreSQL runtime mode: migrations 001–005 (49 tables) are applied on startup and **all repositories execute asynchronously over the `pg` pool through a shared Db facade** (verified end-to-end against a real PostgreSQL engine over TCP in `tests/postgres-runtime.test.ts`) — see [`docs/PRODUCTION.md`](docs/PRODUCTION.md) |
 | Validation | Zod | Runtime input schemas for every tool and API |
 | Auth | bcryptjs + JWT session cookie (HttpOnly, SameSite=Lax) | No session store needed; secure defaults |
 | AI provider | Pluggable: `rules` (default, zero-config) or OpenAI-compatible | Guarantees operability and testability without keys; LLM path activates with `AI_PROVIDER=openai` |
 | Frontend | Dependency-free SPA (HTML/CSS/JS) served by the API | No build step, instant preview, full RTL/LTR + dark/light theming |
-| Tests | Vitest (94 tests) | Auth + password reset, tenant isolation, RBAC, store, engine tool-calling, injection defense, WhatsApp/Telegram/Messenger/Slack webhooks, lead scoring + assignment, Kanban/forecast/reports, campaign members, duplicates/merge, ticket SLAs, inbox management, org API tokens, semantic knowledge search, SMTP honesty, generic webhook (HMAC), LLM polish + embeddings (mocked), workflows + cancellation, billing + Stripe (mocked API + signed webhook), seats/channels/execution plan limits, knowledge search/upload, approval expiry, document generation |
+| Tests | Vitest (102 tests) | Auth + password reset, tenant isolation, RBAC, store, engine tool-calling, injection defense, WhatsApp/Telegram/Messenger/Slack webhooks, lead scoring + assignment, Kanban/forecast/reports, campaign members, duplicates/merge, ticket SLAs, inbox management, org API tokens, semantic knowledge search, SMTP honesty, generic webhook (HMAC), LLM polish + embeddings (mocked), workflows + cancellation, billing + Stripe (mocked API + signed webhook), seats/channels/execution plan limits, knowledge search/upload, approval expiry, document generation |
 
 ## Architecture
 

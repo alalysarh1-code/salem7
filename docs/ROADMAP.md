@@ -5,7 +5,7 @@ what was raised to a world-class bar in the current release, and what the
 remaining tiers look like on the way to Salesforce-class parity. Nothing is
 marketed as "live" until real credentials exist and a real call succeeds.
 
-## Where we are (verified, schema v5)
+## Where we are (verified, schema v6)
 
 | Product | State today |
 | --- | --- |
@@ -24,15 +24,15 @@ marketed as "live" until real credentials exist and a real call succeeds.
 | Platform | Multi-tenant isolation, RBAC, org API tokens with read/write scopes, platform admin, audit + security events, bilingual EN/AR UI (RTL/LTR) |
 | Billing | Plans with enforced limits (employees, executions, channels, seats), subscriptions, invoices, manual marking, real Stripe Checkout + signed webhooks |
 | Security | JWT + token-version revocation, lockout, hashed single-use password resets, CSRF/SSRF guards, production config refusal on weak settings |
-| Persistence | SQLite runtime (WAL, schema v5 migrations) for dev/tests; with `DATABASE_URL` set the server applies PostgreSQL migrations 001–004 (49 tables, PGlite-verified) and serves from PostgreSQL via a `pg`-pool runtime facade |
+| Persistence | SQLite runtime (WAL, schema v5 migrations) for dev/tests; with `DATABASE_URL` set the server applies PostgreSQL migrations 001–005 (49 tables) and serves from PostgreSQL over the `pg` pool through one async Db facade shared with SQLite — proven end-to-end in `tests/postgres-runtime.test.ts` (real PG over TCP, raw-SQL verification) |
 
 ## Tier 2 — next (each is a focused release, in priority order)
 
-1. ~~**PostgreSQL runtime cutover**~~ — DONE (v5): `DATABASE_URL` boots the server in PostgreSQL runtime mode — move repositories behind a driver-agnostic
+1. ~~**PostgreSQL runtime cutover**~~ — DONE (v5/v6): async Db facade on both engines; `DATABASE_URL` boots PostgreSQL runtime mode, proven by TCP integration tests — move repositories behind a driver-agnostic
    layer; the verified migrations make this mechanical, not speculative.
-2. ~~**Custom objects & apps**~~ — DONE (v5): tenant objects with typed fields/references/validated CRUD; layouts/apps remain Tier 2 — tenant-defined objects with generated CRUD,
+2. ~~**Custom objects & apps**~~ — DONE (v5/v6): tenant objects with typed fields/references/validated CRUD/**layouts**; generated apps remain Tier 2 — tenant-defined objects with generated CRUD,
    layouts and permissions (Salesforce's core extensibility promise).
-3. ~~**Visual automation builder + richer trigger/action library**~~ — DONE (v5): node palette builder, approval/webhook/call_api steps (free-form drag canvas remains a later polish) — drag-drop
+3. ~~**Visual automation builder + richer trigger/action library**~~ — DONE (v5/v6): node palette + draggable step list, approval/webhook/call_api/**bounded loop** steps (free-form drag canvas remains a later polish) — drag-drop
    flows, wait steps, loops, external API actions.
 4. **Email sequences & templates** — multi-step cadences tied to campaigns,
    send-time optimization, bounce handling.
