@@ -22,7 +22,7 @@ export interface ApiTokenRecord {
 
 export const TOKEN_PREFIX = 'enf_';
 
-function hashToken(raw: string): string {
+async function hashToken(raw: string): Promise<string>{
   return crypto.createHash('sha256').update(raw).digest('hex');
 }
 
@@ -40,40 +40,40 @@ function present(row: Record<string, unknown>): ApiTokenRecord {
   };
 }
 
-export function createApiToken(
+export async function createApiToken(
   orgId: string,
   opts: { name: string; scopes?: string[]; createdBy?: string | null; expiresInDays?: number | null },
-): { token: string; record: ApiTokenRecord } {
+): Promise<{ token: string; record: ApiTokenRecord }> {
   const scopes = (opts.scopes && opts.scopes.length ? opts.scopes : ['read']).filter((s) => s === 'read' || s === 'write');
   const raw = TOKEN_PREFIX + crypto.randomBytes(32).toString('base64url');
   const id = uid('tok');
   const ts = now();
   const expiresAt = opts.expiresInDays && opts.expiresInDays > 0 ? ts + opts.expiresInDays * 24 * 60 * 60 * 1000 : null;
-  getDb().prepare(
+  await getDb().prepare(
     `INSERT INTO api_tokens (id, org_id, name, token_hash, scopes, created_by, expires_at, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(id, orgId, opts.name, hashToken(raw), jsonSet(scopes.length ? scopes : ['read']), opts.createdBy ?? null, expiresAt, ts);
-  const row = getDb().prepare('SELECT * FROM api_tokens WHERE id = ?').get(id) as Record<string, unknown>;
-  return { token: raw, record: present(row) };
+  ).run(id, orgId, opts.name, await hashToken(raw), jsonSet(scopes.length ? scopes : ['read']), opts.createdBy ?? null, expiresAt, ts);
+  const row = await getDb().prepare('SELECT * FROM api_tokens WHERE id = ?').get(id) as Record<string, unknown>;
+  return { token: raw, record: await present(row) };
 }
 
-export function verifyApiToken(raw: string): ApiTokenRecord | undefined {
+export async function verifyApiToken(raw: string): Promise<ApiTokenRecord | undefined>{
   if (!raw || !raw.startsWith(TOKEN_PREFIX)) return undefined;
-  const row = getDb().prepare('SELECT * FROM api_tokens WHERE token_hash = ?').get(hashToken(raw)) as Record<string, unknown> | undefined;
+  const row = await getDb().prepare('SELECT * FROM api_tokens WHERE token_hash = ?').get(await hashToken(raw)) as Record<string, unknown> | undefined;
   if (!row || row.revoked_at) return undefined;
   if (row.expires_at && Number(row.expires_at) < now()) return undefined;
   // Best-effort last-used touch (throttled to once per minute per token).
   const last = Number(row.last_used_at || 0);
-  if (now() - last > 60_000) getDb().prepare('UPDATE api_tokens SET last_used_at = ? WHERE id = ?').run(now(), String(row.id));
-  return present(row);
+  if (now() - last > 60_000) await getDb().prepare('UPDATE api_tokens SET last_used_at = ? WHERE id = ?').run(now(), String(row.id));
+  return await present(row);
 }
 
-export function listApiTokens(orgId: string): ApiTokenRecord[] {
-  const rows = getDb().prepare('SELECT * FROM api_tokens WHERE org_id = ? ORDER BY created_at DESC').all(orgId) as Array<Record<string, unknown>>;
+export async function listApiTokens(orgId: string): Promise<ApiTokenRecord[]>{
+  const rows = await getDb().prepare('SELECT * FROM api_tokens WHERE org_id = ? ORDER BY created_at DESC').all(orgId) as Array<Record<string, unknown>>;
   return rows.map(present);
 }
 
-export function revokeApiToken(orgId: string, id: string): boolean {
-  const r = getDb().prepare('UPDATE api_tokens SET revoked_at = ? WHERE org_id = ? AND id = ? AND revoked_at IS NULL').run(now(), orgId, id);
+export async function revokeApiToken(orgId: string, id: string): Promise<boolean>{
+  const r = await getDb().prepare('UPDATE api_tokens SET revoked_at = ? WHERE org_id = ? AND id = ? AND revoked_at IS NULL').run(now(), orgId, id);
   return r.changes > 0;
 }

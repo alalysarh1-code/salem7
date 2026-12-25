@@ -1,4 +1,5 @@
 import type { Request, Response, NextFunction } from 'express';
+import { logger } from './logger.js';
 import { HttpError, unauthorized, forbidden, badRequest, notFound, conflict } from './errors.js';
 import { can, type AppAction } from './util.js';
 import type { AppRequest } from './types.js';
@@ -91,7 +92,7 @@ export function errorHandler(err: unknown, _req: Request, res: Response, _next: 
   const e = err as { status?: number; message?: string };
   const status = e?.status ?? 500;
   const message = status >= 500 ? 'Internal server error' : e?.message ?? 'Error';
-  if (status >= 500) console.error(err);
+  if (status >= 500) logger.error('unhandled api error', { status, message: e?.message, stack: err instanceof Error ? err.stack : undefined });
   res.status(status).json({ error: { code: 'error', message } });
 }
 

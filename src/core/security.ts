@@ -108,16 +108,17 @@ export function recordSecurityEvent(opts: {
   detail?: unknown;
 }): void {
   try {
-    getDb()
+    void getDb()
       .prepare('INSERT INTO security_events (id, org_id, type, severity, detail, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(uid('sec'), opts.orgId ?? null, opts.type, opts.severity ?? 'info', JSON.stringify(opts.detail ?? {}), now());
+      .run(uid('sec'), opts.orgId ?? null, opts.type, opts.severity ?? 'info', JSON.stringify(opts.detail ?? {}), now())
+      .catch(() => undefined);
   } catch {
     /* never let security logging break the request path */
   }
 }
 
-export function listSecurityEvents(limit = 100): Array<Record<string, unknown>> {
-  return getDb()
+export async function listSecurityEvents(limit = 100): Promise<Array<Record<string, unknown>>>{
+  return await getDb()
     .prepare('SELECT * FROM security_events ORDER BY created_at DESC LIMIT ?')
     .all(limit) as Array<Record<string, unknown>>;
 }

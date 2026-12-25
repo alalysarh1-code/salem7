@@ -22,7 +22,7 @@ export async function contextMiddleware(req: Request, _res: Response, next: Next
   if (token) {
     const payload = verifySession(token);
     if (payload) {
-      const user = getUserById(payload.sub);
+      const user = await getUserById(payload.sub);
       // Session revocation: tokens issued before a password change / revoke
       // carry an older tv than users.token_version and are rejected.
       // Legacy tokens without tv are only honoured while token_version is 0.
@@ -34,8 +34,8 @@ export async function contextMiddleware(req: Request, _res: Response, next: Next
 
         const orgId = cookies['enf_org'];
         if (orgId) {
-          const org = getOrgById(orgId);
-          const membership = org ? getMembership(orgId, user.id) : undefined;
+          const org = await getOrgById(orgId);
+          const membership = org ? await getMembership(orgId, user.id) : undefined;
           if (org && membership) {
             r.org = org;
             r.membership = membership;
@@ -44,11 +44,11 @@ export async function contextMiddleware(req: Request, _res: Response, next: Next
         }
         // If still no org context but the user has orgs, attach the first.
         if (!r.org) {
-          const orgs = listUserOrgs(user.id);
+          const orgs = await listUserOrgs(user.id);
           if (orgs.length) {
-            const org = getOrgById(orgs[0].id)!;
+            const org = (await getOrgById(orgs[0].id))!;
             r.org = org;
-            r.membership = getMembership(org.id, user.id);
+            r.membership = await getMembership(org.id, user.id);
           }
         }
       }
@@ -61,11 +61,11 @@ export async function contextMiddleware(req: Request, _res: Response, next: Next
     const auth = String(req.headers.authorization || '');
     const bearer = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
     if (bearer.startsWith('enf_')) {
-      const record = verifyApiToken(bearer);
+      const record = await verifyApiToken(bearer);
       if (record) {
-        const org = getOrgById(record.org_id);
-        const creator = record.created_by ? getUserById(record.created_by) : undefined;
-        const membership = org && creator ? getMembership(org.id, creator.id) : undefined;
+        const org = await getOrgById(record.org_id);
+        const creator = record.created_by ? await getUserById(record.created_by) : undefined;
+        const membership = org && creator ? await getMembership(org.id, creator.id) : undefined;
         if (org && creator && membership) {
           r.user = creator;
           r.org = org;

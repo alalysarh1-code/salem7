@@ -14,7 +14,7 @@ export async function createUser(opts: {
   const db = getDb();
   const id = uid('usr');
   const ts = now();
-  db.prepare(
+  await db.prepare(
     `INSERT INTO users (id, email, password_hash, name, locale, is_platform_admin, token_version, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`,
   ).run(
@@ -27,15 +27,15 @@ export async function createUser(opts: {
     ts,
     ts,
   );
-  return getUserById(id)!;
+  return (await getUserById(id))!;
 }
 
-export function getUserById(id: string): User | undefined {
-  return getDb().prepare('SELECT * FROM users WHERE id = ?').get(id) as unknown as User | undefined;
+export async function getUserById(id: string): Promise<User | undefined>{
+  return await getDb().prepare('SELECT * FROM users WHERE id = ?').get(id) as unknown as User | undefined;
 }
 
-export function getUserByEmail(email: string): User | undefined {
-  return getDb()
+export async function getUserByEmail(email: string): Promise<User | undefined>{
+  return await getDb()
     .prepare('SELECT * FROM users WHERE email = ?')
     .get(email.toLowerCase()) as unknown as User | undefined;
 }
@@ -44,8 +44,8 @@ export async function checkPassword(user: User, password: string): Promise<boole
   return verifyPassword(password, user.password_hash);
 }
 
-export function setLocale(userId: string, locale: Locale): void {
-  getDb().prepare('UPDATE users SET locale = ?, updated_at = ? WHERE id = ?').run(locale, now(), userId);
+export async function setLocale(userId: string, locale: Locale): Promise<void>{
+  await getDb().prepare('UPDATE users SET locale = ?, updated_at = ? WHERE id = ?').run(locale, now(), userId);
 }
 
 /* ---------------- Password change & session revocation ----------------
@@ -54,15 +54,15 @@ export function setLocale(userId: string, locale: Locale): void {
 export async function setPasswordAndRevokeSessions(userId: string, newPassword: string): Promise<number> {
   const hash = await hashPassword(newPassword);
   const db = getDb();
-  db.prepare('UPDATE users SET password_hash = ?, token_version = token_version + 1, updated_at = ? WHERE id = ?')
+  await db.prepare('UPDATE users SET password_hash = ?, token_version = token_version + 1, updated_at = ? WHERE id = ?')
     .run(hash, now(), userId);
-  const u = getUserById(userId);
+  const u = await getUserById(userId);
   return u ? Number(u.token_version || 0) : 0;
 }
 
-export function revokeAllSessions(userId: string): number {
-  getDb().prepare('UPDATE users SET token_version = token_version + 1, updated_at = ? WHERE id = ?').run(now(), userId);
-  const u = getUserById(userId);
+export async function revokeAllSessions(userId: string): Promise<number>{
+  await getDb().prepare('UPDATE users SET token_version = token_version + 1, updated_at = ? WHERE id = ?').run(now(), userId);
+  const u = await getUserById(userId);
   return u ? Number(u.token_version || 0) : 0;
 }
 
@@ -70,33 +70,33 @@ export function revokeAllSessions(userId: string): number {
 export const LOGIN_MAX_FAILURES = 5;
 export const LOGIN_LOCK_MS = 15 * 60 * 1000;
 
-export function getLoginLock(email: string, ip: string): { locked: boolean; lockedUntil: number | null; failures: number } {
-  const r = getDb().prepare('SELECT failures, locked_until FROM login_attempts WHERE email = ? AND ip = ?')
+export async function getLoginLock(email: string, ip: string): Promise<{ locked: boolean; lockedUntil: number | null; failures: number }> {
+  const r = await getDb().prepare('SELECT failures, locked_until FROM login_attempts WHERE email = ? AND ip = ?')
     .get(email.toLowerCase(), ip) as { failures: number; locked_until: number | null } | undefined;
   if (!r) return { locked: false, lockedUntil: null, failures: 0 };
   const locked = r.locked_until !== null && r.locked_until > now();
   return { locked, lockedUntil: r.locked_until, failures: Number(r.failures || 0) };
 }
 
-export function recordFailedLogin(email: string, ip: string): { failures: number; lockedUntil: number | null } {
+export async function recordFailedLogin(email: string, ip: string): Promise<{ failures: number; lockedUntil: number | null }> {
   const db = getDb();
   const e = email.toLowerCase();
   const ts = now();
-  const existing = db.prepare('SELECT failures, locked_until FROM login_attempts WHERE email = ? AND ip = ?').get(e, ip) as
+  const existing = await db.prepare('SELECT failures, locked_until FROM login_attempts WHERE email = ? AND ip = ?').get(e, ip) as
     | { failures: number; locked_until: number | null } | undefined;
   // Expired locks reset the counter before counting the new failure.
   const base = existing && (existing.locked_until === null || existing.locked_until <= ts) ? Number(existing.failures || 0) : 0;
   const failures = base + 1;
   const lockedUntil = failures >= LOGIN_MAX_FAILURES ? ts + LOGIN_LOCK_MS : null;
-  db.prepare(
+  await db.prepare(
     `INSERT INTO login_attempts (email, ip, failures, locked_until, updated_at) VALUES (?, ?, ?, ?, ?)
      ON CONFLICT(email, ip) DO UPDATE SET failures = excluded.failures, locked_until = excluded.locked_until, updated_at = excluded.updated_at`,
   ).run(e, ip, failures, lockedUntil, ts);
   return { failures, lockedUntil };
 }
 
-export function resetLoginAttempts(email: string, ip: string): void {
-  getDb().prepare('DELETE FROM login_attempts WHERE email = ? AND ip = ?').run(email.toLowerCase(), ip);
+export async function resetLoginAttempts(email: string, ip: string): Promise<void>{
+  await getDb().prepare('DELETE FROM login_attempts WHERE email = ? AND ip = ?').run(email.toLowerCase(), ip);
 }
 
 
@@ -109,29 +109,29 @@ export interface PasswordResetRow {
   expires_at: number; used_at: number | null; created_at: number;
 }
 
-export function createPasswordReset(userId: string, email: string, tokenHash: string, expiresAt: number): string {
+export async function createPasswordReset(userId: string, email: string, tokenHash: string, expiresAt: number): Promise<string>{
   const db = getDb();
   const ts = now();
-  db.prepare('UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at IS NULL').run(ts, userId);
+  await db.prepare('UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at IS NULL').run(ts, userId);
   const id = uid('pwr');
-  db.prepare('INSERT INTO password_resets (id, user_id, email, token_hash, expires_at, used_at, created_at) VALUES (?, ?, ?, ?, ?, NULL, ?)')
+  await db.prepare('INSERT INTO password_resets (id, user_id, email, token_hash, expires_at, used_at, created_at) VALUES (?, ?, ?, ?, ?, NULL, ?)')
     .run(id, userId, email.toLowerCase(), tokenHash, expiresAt, ts);
   return id;
 }
 
-export function getPasswordResetByHash(tokenHash: string): PasswordResetRow | undefined {
-  return getDb().prepare('SELECT * FROM password_resets WHERE token_hash = ?').get(tokenHash) as unknown as PasswordResetRow | undefined;
+export async function getPasswordResetByHash(tokenHash: string): Promise<PasswordResetRow | undefined>{
+  return await getDb().prepare('SELECT * FROM password_resets WHERE token_hash = ?').get(tokenHash) as unknown as PasswordResetRow | undefined;
 }
 
-export function markPasswordResetUsed(id: string): void {
-  getDb().prepare('UPDATE password_resets SET used_at = ? WHERE id = ?').run(now(), id);
+export async function markPasswordResetUsed(id: string): Promise<void>{
+  await getDb().prepare('UPDATE password_resets SET used_at = ? WHERE id = ?').run(now(), id);
 }
 
-export function invalidatePasswordResets(userId: string, exceptId?: string): void {
+export async function invalidatePasswordResets(userId: string, exceptId?: string): Promise<void>{
   const db = getDb();
   if (exceptId) {
-    db.prepare('UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at IS NULL AND id != ?').run(now(), userId, exceptId);
+    await db.prepare('UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at IS NULL AND id != ?').run(now(), userId, exceptId);
   } else {
-    db.prepare('UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at IS NULL').run(now(), userId);
+    await db.prepare('UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at IS NULL').run(now(), userId);
   }
 }

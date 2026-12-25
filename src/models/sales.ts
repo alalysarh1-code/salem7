@@ -28,10 +28,10 @@ export function gradeForScore(score: number): string {
 
 /** Score a lead 0–100 from the linked contact/company signals. Transferable
  * to explicit scoring later; deterministic today so tests and demos agree. */
-export function scoreLead(orgId: string, lead: Row): { score: number; grade: string } {
+export async function scoreLead(orgId: string, lead: Row): Promise<{ score: number; grade: string }> {
   let score = 0;
   const contactId = lead.contact_id ? String(lead.contact_id) : '';
-  const contact = contactId ? (contactsRepo.get(orgId, contactId) as Row | undefined) : undefined;
+  const contact = contactId ? (await contactsRepo.get(orgId, contactId) as Row | undefined) : undefined;
   if (contact) {
     if (contact.email) score += 25;
     if (contact.phone) score += 20;
@@ -46,15 +46,15 @@ export function scoreLead(orgId: string, lead: Row): { score: number; grade: str
   else if (notes.length >= 10) score += 5;
   if (typeof lead.score === 'number' && lead.score > 0 && !contactId) score = Math.max(score, Math.min(100, Number(lead.score)));
   score = Math.min(100, score);
-  return { score, grade: gradeForScore(score) };
+  return { score, grade: await gradeForScore(score) };
 }
 
 /** Round-robin by load: the member owning the fewest leads wins; ties break
  * by membership order (member list order), keeping assignment deterministic. */
-export function pickLeadOwner(orgId: string): string | undefined {
-  const members = listMembers(orgId);
+export async function pickLeadOwner(orgId: string): Promise<string | undefined>{
+  const members = await listMembers(orgId);
   if (!members.length) return undefined;
-  const counts = getDb().prepare('SELECT owner_id, COUNT(*) AS c FROM leads WHERE org_id = ? GROUP BY owner_id').all(orgId) as Array<{ owner_id: string | null; c: number }>;
+  const counts = await getDb().prepare('SELECT owner_id, COUNT(*) AS c FROM leads WHERE org_id = ? GROUP BY owner_id').all(orgId) as Array<{ owner_id: string | null; c: number }>;
   const byOwner = new Map(counts.map((r) => [r.owner_id ?? '', Number(r.c)]));
   let best: (typeof members)[number] | undefined;
   let bestCount = Infinity;
@@ -69,16 +69,16 @@ export function pickLeadOwner(orgId: string): string | undefined {
 
 const CLOSED_RE = /(closed|won|lost|dropped)/i;
 
-export function pipelineBoard(orgId: string, pipelineId?: string) {
+export async function pipelineBoard(orgId: string, pipelineId?: string) {
   const db = getDb();
   let stages: string[] = [];
   if (pipelineId) {
-    const p = db.prepare('SELECT stages FROM pipelines WHERE org_id = ? AND id = ?').get(orgId, pipelineId) as { stages: string } | undefined;
+    const p = await db.prepare('SELECT stages FROM pipelines WHERE org_id = ? AND id = ?').get(orgId, pipelineId) as { stages: string } | undefined;
     if (p) { try { stages = JSON.parse(p.stages || '[]'); } catch { stages = []; } }
   }
   const where = pipelineId ? 'AND pipeline_id = ?' : '';
   const params: unknown[] = pipelineId ? [orgId, pipelineId] : [orgId];
-  const rows = db.prepare(`SELECT * FROM opportunities WHERE org_id = ? ${where} ORDER BY amount DESC`).all(...(params as never[])) as Row[];
+  const rows = await db.prepare(`SELECT * FROM opportunities WHERE org_id = ? ${where} ORDER BY amount DESC`).all(...(params as never[])) as Row[];
   if (!stages.length) {
     stages = [...new Set(rows.map((r) => String(r.stage || 'Qualification')))];
     if (!stages.length) stages = ['Qualification', 'Proposal', 'Negotiation', 'Closed Won', 'Closed Lost'];
@@ -103,12 +103,12 @@ export function pipelineBoard(orgId: string, pipelineId?: string) {
   return { stages, columns };
 }
 
-export function forecastByOwner(orgId: string) {
+export async function forecastByOwner(orgId: string) {
   const db = getDb();
-  const rows = db.prepare('SELECT owner_id, COUNT(*) AS c, COALESCE(SUM(amount),0) AS total, COALESCE(SUM(amount * probability / 100.0),0) AS weighted FROM opportunities WHERE org_id = ? GROUP BY owner_id ORDER BY weighted DESC').all(orgId) as Row[];
-  const byCategory = db.prepare("SELECT COALESCE(forecast_category,'pipeline') AS cat, COUNT(*) AS c, COALESCE(SUM(amount),0) AS total, COALESCE(SUM(amount * probability / 100.0),0) AS weighted FROM opportunities WHERE org_id = ? GROUP BY cat").all(orgId) as Row[];
+  const rows = await db.prepare('SELECT owner_id, COUNT(*) AS c, COALESCE(SUM(amount),0) AS total, COALESCE(SUM(amount * probability / 100.0),0) AS weighted FROM opportunities WHERE org_id = ? GROUP BY owner_id ORDER BY weighted DESC').all(orgId) as Row[];
+  const byCategory = await db.prepare("SELECT COALESCE(forecast_category,'pipeline') AS cat, COUNT(*) AS c, COALESCE(SUM(amount),0) AS total, COALESCE(SUM(amount * probability / 100.0),0) AS weighted FROM opportunities WHERE org_id = ? GROUP BY cat").all(orgId) as Row[];
   const owners = new Map(rows.map((r) => [String(r.owner_id ?? ''), r]));
-  const members = new Map(listMembers(orgId).map((m) => [m.user_id, `${m.name || ''} ${m.email || ''}`.trim()]));
+  const members = new Map((await listMembers(orgId)).map((m) => [m.user_id, `${m.name || ''} ${m.email || ''}`.trim()]));
   return {
     byOwner: rows.map((r) => ({
       owner_id: (r.owner_id as string | null) ?? null,
@@ -130,12 +130,12 @@ const REPORT_ENTITIES: Record<string, { table: string; groupCols: string[]; valu
   campaigns: { table: 'campaigns', groupCols: ['status', 'channel'] },
 };
 
-export function groupedReport(orgId: string, entity: string, groupBy: string) {
+export async function groupedReport(orgId: string, entity: string, groupBy: string) {
   const cfg = REPORT_ENTITIES[entity];
   if (!cfg || !cfg.groupCols.includes(groupBy)) return undefined;
   const valueExpr = cfg.valueCol ? `COALESCE(SUM(${cfg.valueCol}),0) AS value` : '0 AS value';
   const avgExpr = cfg.extra ? `, ${cfg.extra} AS avg_score` : '';
-  const rows = getDb().prepare(
+  const rows = await getDb().prepare(
     `SELECT COALESCE(${groupBy}, '') AS key, COUNT(*) AS c, ${valueExpr}${avgExpr} FROM ${cfg.table} WHERE org_id = ? GROUP BY key ORDER BY c DESC LIMIT 100`,
   ).all(orgId) as Row[];
   return {
@@ -146,18 +146,18 @@ export function groupedReport(orgId: string, entity: string, groupBy: string) {
 
 /* ---------------- Duplicates & merge ---------------- */
 
-function normalizePhone(v: unknown): string {
+async function normalizePhone(v: unknown): Promise<string>{
   return String(v || '').replace(/\D/g, '').slice(-9);
 }
 
-export function findContactDuplicates(orgId: string) {
-  const rows = contactsRepo.list(orgId, { limit: 1000 }) as Row[];
+export async function findContactDuplicates(orgId: string) {
+  const rows = await contactsRepo.list(orgId, { limit: 1000 }) as Row[];
   const byKey = new Map<string, Row[]>();
   for (const r of rows) {
     const keys: string[] = [];
     const email = String(r.email || '').trim().toLowerCase();
     if (email) keys.push(`e:${email}`);
-    const phone = normalizePhone(r.phone);
+    const phone = await normalizePhone(r.phone);
     if (phone.length >= 7) keys.push(`p:${phone}`);
     for (const k of keys) {
       const arr = byKey.get(k) ?? [];
@@ -178,9 +178,9 @@ export function findContactDuplicates(orgId: string) {
 }
 
 /** Merge `sourceId` into `keepId`: re-point references, fill blanks, delete source. */
-export function mergeContacts(orgId: string, keepId: string, sourceId: string): Row | undefined {
-  const keep = contactsRepo.get(orgId, keepId) as Row | undefined;
-  const source = contactsRepo.get(orgId, sourceId) as Row | undefined;
+export async function mergeContacts(orgId: string, keepId: string, sourceId: string): Promise<Row | undefined>{
+  const keep = await contactsRepo.get(orgId, keepId) as Row | undefined;
+  const source = await contactsRepo.get(orgId, sourceId) as Row | undefined;
   if (!keep || !source) return undefined;
   const db = getDb();
   const fill: Row = {};
@@ -190,22 +190,21 @@ export function mergeContacts(orgId: string, keepId: string, sourceId: string): 
   const tagSet = new Set<string>([...safeArray(keep.tags), ...safeArray(source.tags)]);
   if (!keep.tags && tagSet.size) fill.tags = JSON.stringify([...tagSet]);
   else if (tagSet.size) fill.tags = JSON.stringify([...tagSet]);
-  db.exec('BEGIN');
-  try {
-    db.prepare('UPDATE leads SET contact_id = ? WHERE org_id = ? AND contact_id = ?').run(keepId, orgId, sourceId);
-    db.prepare('UPDATE opportunities SET contact_id = ? WHERE org_id = ? AND contact_id = ?').run(keepId, orgId, sourceId);
-    db.prepare('UPDATE tickets SET contact_id = ? WHERE org_id = ? AND contact_id = ?').run(keepId, orgId, sourceId);
-    db.prepare('UPDATE quotations SET contact_id = ? WHERE org_id = ? AND contact_id = ?').run(keepId, orgId, sourceId);
-    db.prepare("UPDATE activities SET related_id = ? WHERE org_id = ? AND related_type = 'contact' AND related_id = ?").run(keepId, orgId, sourceId);
-    db.prepare('UPDATE campaign_members SET member_id = ? WHERE org_id = ? AND member_type = \'contact\' AND member_id = ?').run(keepId, orgId, sourceId);
-    if (Object.keys(fill).length) contactsRepo.update(orgId, keepId, fill);
-    contactsRepo.remove(orgId, sourceId);
-    db.exec('COMMIT');
-  } catch (e) {
-    db.exec('ROLLBACK');
-    throw e;
-  }
-  return contactsRepo.get(orgId, keepId) as Row;
+  await db.transaction(async (tx) => {
+    await tx.prepare('UPDATE leads SET contact_id = ? WHERE org_id = ? AND contact_id = ?').run(keepId, orgId, sourceId);
+    await tx.prepare('UPDATE opportunities SET contact_id = ? WHERE org_id = ? AND contact_id = ?').run(keepId, orgId, sourceId);
+    await tx.prepare('UPDATE tickets SET contact_id = ? WHERE org_id = ? AND contact_id = ?').run(keepId, orgId, sourceId);
+    await tx.prepare('UPDATE quotations SET contact_id = ? WHERE org_id = ? AND contact_id = ?').run(keepId, orgId, sourceId);
+    await tx.prepare("UPDATE activities SET related_id = ? WHERE org_id = ? AND related_type = 'contact' AND related_id = ?").run(keepId, orgId, sourceId);
+    await tx.prepare('UPDATE campaign_members SET member_id = ? WHERE org_id = ? AND member_type = \'contact\' AND member_id = ?').run(keepId, orgId, sourceId);
+    const fillCols = Object.keys(fill);
+    if (fillCols.length) {
+      await tx.prepare(`UPDATE contacts SET ${fillCols.map((c) => `${c} = ?`).join(', ')}, updated_at = ? WHERE org_id = ? AND id = ?`)
+        .run(...fillCols.map((c) => fill[c]), Date.now(), orgId, keepId);
+    }
+    await tx.prepare('DELETE FROM contacts WHERE org_id = ? AND id = ?').run(orgId, sourceId);
+  });
+  return await contactsRepo.get(orgId, keepId) as Row;
 }
 
 function safeArray(v: unknown): string[] {
@@ -216,24 +215,24 @@ function safeArray(v: unknown): string[] {
 
 /* ---------------- Campaign membership ---------------- */
 
-export function listCampaignMembers(orgId: string, campaignId: string): Row[] {
-  return getDb().prepare('SELECT * FROM campaign_members WHERE org_id = ? AND campaign_id = ? ORDER BY created_at DESC').all(orgId, campaignId) as Row[];
+export async function listCampaignMembers(orgId: string, campaignId: string): Promise<Row[]>{
+  return await getDb().prepare('SELECT * FROM campaign_members WHERE org_id = ? AND campaign_id = ? ORDER BY created_at DESC').all(orgId, campaignId) as Row[];
 }
 
-export function addCampaignMember(orgId: string, campaignId: string, memberType: string, memberId: string, status = 'sent'): Row {
+export async function addCampaignMember(orgId: string, campaignId: string, memberType: string, memberId: string, status = 'sent'): Promise<Row>{
   const id = uid('cm');
   const ts = now();
-  getDb().prepare(
+  await getDb().prepare(
     `INSERT INTO campaign_members (id, org_id, campaign_id, member_type, member_id, status, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(campaign_id, member_type, member_id) DO UPDATE SET status = excluded.status, updated_at = excluded.updated_at`,
   ).run(id, orgId, campaignId, memberType, memberId, status, ts, ts);
-  const row = getDb().prepare('SELECT * FROM campaign_members WHERE org_id = ? AND campaign_id = ? AND member_type = ? AND member_id = ?').get(orgId, campaignId, memberType, memberId) as Row;
+  const row = await getDb().prepare('SELECT * FROM campaign_members WHERE org_id = ? AND campaign_id = ? AND member_type = ? AND member_id = ?').get(orgId, campaignId, memberType, memberId) as Row;
   return row;
 }
 
-export function campaignStats(orgId: string, campaign: Row) {
-  const members = listCampaignMembers(orgId, String(campaign.id));
+export async function campaignStats(orgId: string, campaign: Row): Promise<Record<string, unknown>> {
+  const members = await listCampaignMembers(orgId, String(campaign.id));
   const byStatus: Record<string, number> = {};
   for (const m of members) byStatus[String(m.status)] = (byStatus[String(m.status)] || 0) + 1;
   const total = members.length;
@@ -260,8 +259,8 @@ export function slaDueAt(priority: unknown, from = now()): number {
   return from + hours * 60 * 60 * 1000;
 }
 
-export function breachedTickets(orgId: string): Row[] {
-  return getDb().prepare(
+export async function breachedTickets(orgId: string): Promise<Row[]>{
+  return await getDb().prepare(
     "SELECT * FROM tickets WHERE org_id = ? AND sla_due_at IS NOT NULL AND sla_due_at < ? AND status NOT IN ('closed','resolved','done') ORDER BY sla_due_at ASC LIMIT 50",
   ).all(orgId, now()) as Row[];
 }

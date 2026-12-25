@@ -20,23 +20,23 @@ export interface ValidationRule {
   created_at: number;
 }
 
-export function listValidationRules(orgId: string, entity?: string): ValidationRule[] {
+export async function listValidationRules(orgId: string, entity?: string): Promise<ValidationRule[]>{
   if (entity) {
-    return getDb().prepare('SELECT * FROM validation_rules WHERE org_id = ? AND entity = ? ORDER BY created_at ASC').all(orgId, entity) as unknown as ValidationRule[];
+    return await getDb().prepare('SELECT * FROM validation_rules WHERE org_id = ? AND entity = ? ORDER BY created_at ASC').all(orgId, entity) as unknown as ValidationRule[];
   }
-  return getDb().prepare('SELECT * FROM validation_rules WHERE org_id = ? ORDER BY created_at ASC').all(orgId) as unknown as ValidationRule[];
+  return await getDb().prepare('SELECT * FROM validation_rules WHERE org_id = ? ORDER BY created_at ASC').all(orgId) as unknown as ValidationRule[];
 }
 
-export function createValidationRule(orgId: string, data: { entity: string; field: string; rule: string; param?: unknown; message?: string }): ValidationRule {
+export async function createValidationRule(orgId: string, data: { entity: string; field: string; rule: string; param?: unknown; message?: string }): Promise<ValidationRule>{
   const id = uid('vr');
   const param = data.param === undefined || data.param === null ? null : (typeof data.param === 'string' ? data.param : JSON.stringify(data.param));
-  getDb().prepare('INSERT INTO validation_rules (id, org_id, entity, field, rule, param, message, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+  await getDb().prepare('INSERT INTO validation_rules (id, org_id, entity, field, rule, param, message, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
     .run(id, orgId, data.entity, data.field, data.rule, param, data.message ?? null, now());
-  return getDb().prepare('SELECT * FROM validation_rules WHERE id = ?').get(id) as unknown as ValidationRule;
+  return await getDb().prepare('SELECT * FROM validation_rules WHERE id = ?').get(id) as unknown as ValidationRule;
 }
 
-export function deleteValidationRule(orgId: string, id: string): boolean {
-  return getDb().prepare('DELETE FROM validation_rules WHERE org_id = ? AND id = ?').run(orgId, id).changes > 0;
+export async function deleteValidationRule(orgId: string, id: string): Promise<boolean>{
+  return (await getDb().prepare('DELETE FROM validation_rules WHERE org_id = ? AND id = ?').run(orgId, id)).changes > 0;
 }
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -49,8 +49,8 @@ function isEmpty(v: unknown): boolean {
 /** Evaluate all active rules for an entity against a record payload.
  * Returns human-readable error messages (empty = valid). On update, rules
  * only apply to fields actually present in the payload (partial patches). */
-export function validateRecord(orgId: string, entity: string, data: Record<string, unknown>, mode: 'create' | 'update'): string[] {
-  const rules = listValidationRules(orgId, entity).filter((r) => r.active);
+export async function validateRecord(orgId: string, entity: string, data: Record<string, unknown>, mode: 'create' | 'update'): Promise<string[]> {
+  const rules = (await listValidationRules(orgId, entity)).filter((r) => r.active);
   const errors: string[] = [];
   for (const rule of rules) {
     const present = rule.field in data;
