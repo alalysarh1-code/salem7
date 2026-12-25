@@ -5,6 +5,8 @@ import { config } from './config.js';
 export interface SessionPayload {
   sub: string;
   email: string;
+  /** Session/token version. Bumping the user's token_version revokes all previously issued sessions. */
+  tv?: number;
   iat?: number;
   exp?: number;
 }
@@ -17,7 +19,7 @@ export function verifyPassword(pw: string, hash: string): Promise<boolean> {
   return bcrypt.compare(pw, hash);
 }
 
-export function signSession(payload: { sub: string; email: string }): string {
+export function signSession(payload: { sub: string; email: string; tv?: number }): string {
   return jwt.sign(payload, config.sessionSecret, {
     issuer: config.jwtIssuer,
     expiresIn: '7d',

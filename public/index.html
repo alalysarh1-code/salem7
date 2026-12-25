@@ -27,12 +27,28 @@
         <label><span data-i18n="email">Email</span><input name="email" type="email" required autocomplete="email" /></label>
         <label><span data-i18n="password">Password</span><input name="password" type="password" required autocomplete="current-password" /></label>
         <button class="btn primary block" type="submit" data-i18n="signIn">Sign in</button>
+        <button class="btn ghost sm" id="forgotBtn" type="button" data-i18n="forgotPassword">Forgot password?</button>
         <p class="form-error" id="loginError"></p>
+      </form>
+      <form id="forgotForm" class="auth-form hidden">
+        <p class="hint" data-i18n="forgotHint">Enter your account email and we will send you a reset link (valid for one hour).</p>
+        <label><span data-i18n="email">Email</span><input name="email" type="email" required autocomplete="email" /></label>
+        <button class="btn primary block" type="submit" data-i18n="sendResetLink">Send reset link</button>
+        <button class="btn ghost sm auth-back" type="button" data-i18n="backToSignIn">Back to sign in</button>
+        <p class="hint" id="forgotMsg"></p>
+      </form>
+      <form id="resetForm" class="auth-form hidden">
+        <p class="hint" data-i18n="resetHint">Choose a new password (10+ characters including a digit). All previous sessions will be revoked.</p>
+        <input type="hidden" id="resetToken" />
+        <label><span data-i18n="newPassword">New password</span><input name="new_password" type="password" required minlength="10" autocomplete="new-password" /></label>
+        <button class="btn primary block" type="submit" data-i18n="resetPassword">Reset password</button>
+        <button class="btn ghost sm auth-back" type="button" data-i18n="backToSignIn">Back to sign in</button>
+        <p class="form-error" id="resetError"></p>
       </form>
       <form id="registerForm" class="auth-form hidden">
         <label><span data-i18n="fullName">Full name</span><input name="name" required autocomplete="name" /></label>
         <label><span data-i18n="email">Email</span><input name="email" type="email" required autocomplete="email" /></label>
-        <label><span data-i18n="password">Password</span><input name="password" type="password" required minlength="8" autocomplete="new-password" /></label>
+        <label><span data-i18n="password">Password</span><input name="password" type="password" required minlength="10" autocomplete="new-password" /></label>
         <label><span data-i18n="orgName">Organization name</span><input name="orgName" required /></label>
         <button class="btn primary block" type="submit" data-i18n="createAccount">Create account</button>
         <p class="hint" data-i18n="trialHint">Includes a free 14-day Starter trial. No card required.</p>

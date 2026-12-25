@@ -2,6 +2,7 @@ import { config } from '../core/config.js';
 import type { ToolResult } from './tools.js';
 import type { Locale } from '../core/i18n.js';
 import { logger } from '../core/logger.js';
+import { isSafeOutboundUrl } from '../core/security.js';
 
 /**
  * AI provider abstraction.
@@ -76,7 +77,10 @@ export function planForIntent(intent: Intent, analysis: Analysis, userText: stri
     case 'pricing':
       return [{ tool: 'pricing_quote', input: { query: userText.slice(0, 80), quantity: analysis.entities.quantity } }];
     case 'report':
-      return [{ tool: 'generate_report', input: { scope: 'summary' } }];
+      return [
+        { tool: 'generate_report', input: { scope: 'summary' } },
+        { tool: 'generate_document', input: { title: 'Business summary report', scope: 'summary' } },
+      ];
     case 'sales_interest':
       return [
         { tool: 'crm_create_lead', input: { source: 'ai_employee', notes: userText.slice(0, 300), score: 70 } },
@@ -101,6 +105,42 @@ function pick(results: ToolResult[], tool: string): ToolResult | undefined {
   return results.find((r) => r.tool === tool && r.ok);
 }
 
+export interface ObjectiveStep {
+  tool: string;
+  input: Record<string, unknown>;
+  /** Runner-level expansion: create one follow-up task per at-risk deal from a prior analyze step. */
+  expand?: 'at_risk_followups';
+}
+
+/**
+ * Deterministic internal-task planner for AI Agents (kind=ai_agent).
+ * This is the rules planner — NOT an LLM. Model providers polish the final
+ * summary text (see polishWithMeta); tool selection stays grounded and
+ * auditable, and every step executes through the same authorized tool
+ * registry as customer-facing runs.
+ */
+export function planForObjective(objective: string): ObjectiveStep[] {
+  const t = objective.toLowerCase();
+  const mentionsPipeline = /pipeline|opportunit|deal|sales|forecast|صفق|مبيعات|فرص/.test(t);
+  const mentionsRisk = /risk|at-?risk|خطر|معرض|ستال|stale|inactive|قديم/.test(t);
+  const mentionsFollowup = /follow.?up|task|remind|call|متابع|مهام|تذكير/.test(t);
+  const mentionsReport = /report|summary|summarize|ملخص|تقرير|تحليل|analy/.test(t);
+  const steps: ObjectiveStep[] = [];
+  if (mentionsPipeline || mentionsRisk || mentionsFollowup) {
+    steps.push({ tool: 'analyze_pipeline', input: {} });
+  }
+  if (mentionsFollowup || mentionsRisk) {
+    steps.push({ tool: 'crm_create_task', input: {}, expand: 'at_risk_followups' });
+  }
+  if (mentionsReport && !steps.length) {
+    steps.push({ tool: 'generate_report', input: { scope: 'summary' } });
+  }
+  if (!steps.length) {
+    steps.push({ tool: 'generate_report', input: { scope: 'summary' } });
+  }
+  return steps;
+}
+
 export function composeReply(analysis: Analysis, results: ToolResult[], ctx: ComposeCtx): string {
   const ar = ctx.locale === 'ar';
   const L = (en: string, arText: string) => (ar ? arText : en);
@@ -116,6 +156,8 @@ export function composeReply(analysis: Analysis, results: ToolResult[], ctx: Com
   const report = pick(results, 'generate_report');
   const kb = pick(results, 'knowledge_search');
   const emailT = pick(results, 'send_email');
+  const emailAny = results.find((r) => r.tool === 'send_email');
+  const docGen = pick(results, 'generate_document');
   const esc = pick(results, 'escalate_to_human');
 
   switch (analysis.intent) {
@@ -177,6 +219,11 @@ export function composeReply(analysis: Analysis, results: ToolResult[], ctx: Com
           `Here's the live business summary: ${String(d.contacts)} contacts, ${String(d.leads)} leads, ${String(d.open_tickets)} open service cases, ${String(d.open_tasks)} open tasks, ${String(d.opportunities)} opportunities, ${String(d.companies)} companies.`,
           `إليك ملخص الأعمال المباشر: ${String(d.contacts)} جهة اتصال، ${String(d.leads)} عميل محتمل، ${String(d.open_tickets)} حالة دعم مفتوحة، ${String(d.open_tasks)} مهمة مفتوحة، ${String(d.opportunities)} فرصة، ${String(d.companies)} شركة.`));
       }
+      if (docGen?.data?.title) {
+        parts.push(L(
+          `I've also generated the document "${String(docGen.data.title)}" and saved it to your workspace documents.`,
+          `أنشأت أيضاً مستند "${String(docGen.data.title)}" وحفظته في مستندات مساحة العمل.`));
+      }
       break;
     case 'sales_interest':
       parts.push(L(
@@ -185,7 +232,11 @@ export function composeReply(analysis: Analysis, results: ToolResult[], ctx: Com
       break;
     case 'email_request':
       if (emailT?.pendingApproval) parts.push(L(`I've prepared that email and sent it for approval. It will go out as soon as a team member approves it.`, `جهزت البريد وأرسلته للموافقة. سيتم إرساله فور اعتماد أحد أعضاء الفريق له.`));
-      else if (emailT) parts.push(L(`Your email has been queued and will be delivered shortly.`, `تمت إضافة بريدك إلى قائمة الإرسال وسيصل قريباً.`));
+      else if (emailT?.ok) parts.push(L(`Your email has been sent successfully.`, `تم إرسال بريدك بنجاح.`));
+      else if (emailAny && !emailAny.ok) parts.push(L(
+        `I prepared your email, but our email provider is not configured yet, so it has NOT been sent. I've saved the request for our team to follow up.`,
+        `جهزت بريدك، لكن مزود البريد غير مُهيأ بعد، لذلك لم يتم إرساله. حفظت الطلب لمتابعة فريقنا.`));
+      else parts.push(L(`I couldn't prepare that email just now. Please share the recipient address and I'll try again.`, `تعذر تجهيز البريد الآن. شارك عنوان المستلم وسأحاول مجدداً.`));
       break;
     default: {
       const hits = (kb?.data?.hits as Array<{ name: string; excerpt: string }>) || [];
@@ -216,34 +267,98 @@ export function composeReply(analysis: Analysis, results: ToolResult[], ctx: Com
   return parts.join('\n\n');
 }
 
+export interface PolishResult {
+  text: string;
+  providerUsed: string;
+  modelUsed: string;
+}
+
+/** Embeddings are available when an OpenAI-compatible key is configured
+ * (same key/base URL as chat polish). Without it, knowledge search falls
+ * back to the deterministic keyword scorer. */
+export function embeddingsConfigured(): boolean {
+  return Boolean(config.ai.openaiApiKey) && isSafeOutboundUrl(config.ai.openaiBaseUrl.replace(/\/$/, ''));
+}
+
+export async function embedText(text: string): Promise<number[] | null> {
+  if (!embeddingsConfigured()) return null;
+  const baseUrl = config.ai.openaiBaseUrl.replace(/\/$/, '');
+  try {
+    const res = await fetch(`${baseUrl}/embeddings`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.ai.openaiApiKey}` },
+      body: JSON.stringify({ model: config.ai.embeddingModel, input: text.slice(0, 8000) }),
+      signal: AbortSignal.timeout(20000),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { data?: Array<{ embedding?: number[] }> };
+    const emb = data.data?.[0]?.embedding;
+    return Array.isArray(emb) && emb.length ? emb : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function polishWithMeta(opts: {
+  systemInstruction?: string | null;
+  userText: string;
+  draft: string;
+  locale: Locale;
+  provider?: string;
+  model?: string;
+  history?: Array<{ role: string; content: string }>;
+}): Promise<PolishResult> {
+  const providerName = opts.provider === 'openai' || opts.provider === 'rules' ? opts.provider : config.ai.provider;
+  const modelName = (opts.model && opts.model.trim()) || config.ai.openaiModel;
+  if (providerName !== 'openai' || !config.ai.openaiApiKey) {
+    return { text: opts.draft, providerUsed: 'rules', modelUsed: 'rules-engine' };
+  }
+  const baseUrl = config.ai.openaiBaseUrl.replace(/\/$/, '');
+  if (!isSafeOutboundUrl(baseUrl)) {
+    logger.warn('LLM base URL rejected by SSRF guard, using rules draft', { baseUrl });
+    return { text: opts.draft, providerUsed: 'rules', modelUsed: 'rules-engine' };
+  }
+  const history = (opts.history ?? [])
+    .filter((m) => m.role === 'user' || m.role === 'assistant')
+    .slice(-8)
+    .map((m) => ({ role: m.role, content: String(m.content).slice(0, 1000) }));
+  const messages = [
+    { role: 'system', content: `${opts.systemInstruction ?? 'You are a helpful business assistant.'}\nReply in ${opts.locale === 'ar' ? 'Arabic' : 'English'}. Keep the facts from the draft answer; do not invent data.` },
+    ...history,
+    { role: 'user', content: `Customer said: ${opts.userText}\nDraft answer: ${opts.draft}` },
+  ];
+  let lastError = '';
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const res = await fetch(`${baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.ai.openaiApiKey}` },
+        body: JSON.stringify({ model: modelName, messages, temperature: 0.3, max_tokens: 600 }),
+        signal: AbortSignal.timeout(20000),
+      });
+      if (!res.ok) throw new Error(`LLM ${res.status}`);
+      const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+      const text = data.choices?.[0]?.message?.content?.trim();
+      if (text) return { text, providerUsed: 'openai', modelUsed: modelName };
+      lastError = 'empty LLM response';
+    } catch (e) {
+      lastError = e instanceof Error ? e.message : String(e);
+      if (attempt < 2) await new Promise((r) => setTimeout(r, 400 * attempt));
+    }
+  }
+  logger.warn('LLM polish failed after retry, using rules draft', { error: lastError, model: modelName });
+  return { text: opts.draft, providerUsed: 'rules-fallback', modelUsed: 'rules-engine' };
+}
+
 export async function maybePolishWithLLM(opts: {
   systemInstruction?: string | null;
   userText: string;
   draft: string;
   locale: Locale;
+  provider?: string;
+  model?: string;
+  history?: Array<{ role: string; content: string }>;
 }): Promise<string> {
-  if (config.ai.provider !== 'openai' || !config.ai.openaiApiKey) return opts.draft;
-  try {
-    const res = await fetch(`${config.ai.openaiBaseUrl.replace(/\/$/, '')}/chat/completions`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.ai.openaiApiKey}` },
-      body: JSON.stringify({
-        model: config.ai.openaiModel,
-        messages: [
-          { role: 'system', content: `${opts.systemInstruction ?? 'You are a helpful business assistant.'}\nReply in ${opts.locale === 'ar' ? 'Arabic' : 'English'}. Keep the facts from the draft answer; do not invent data.` },
-          { role: 'user', content: `Customer said: ${opts.userText}\nDraft answer: ${opts.draft}` },
-        ],
-        temperature: 0.3,
-        max_tokens: 600,
-      }),
-      signal: AbortSignal.timeout(20000),
-    });
-    if (!res.ok) throw new Error(`LLM ${res.status}`);
-    const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
-    const text = data.choices?.[0]?.message?.content?.trim();
-    return text || opts.draft;
-  } catch (e) {
-    logger.warn('LLM polish failed, using rules draft', { error: e instanceof Error ? e.message : String(e) });
-    return opts.draft;
-  }
+  const r = await polishWithMeta(opts);
+  return r.text;
 }
