@@ -2,7 +2,7 @@ import express from 'express';
 import path from 'node:path';
 import fs from 'node:fs';
 import { config, assertProductionConfig } from './core/config.js';
-import { getDb, dbHealth, closeDb, setPostgresMode } from './core/db.js';
+import { getDb, dbHealth, closeDb, setDbImpl } from './core/db.js';
 import { logger } from './core/logger.js';
 import { contextMiddleware } from './middleware/auth.js';
 import { errorHandler, json } from './core/api.js';
@@ -44,7 +44,7 @@ export function createApp() {
   app.get('/healthz', (_req, res) => json(res, 200, healthPayload()));
   // Readiness: DB reachable + migrations applied (+ Postgres when configured).
   const readiness = async (_req: express.Request, res: express.Response) => {
-    const db = dbHealth();
+    const db = await dbHealth();
     const pg = await postgresHealth();
     const ready = db.ok && (!pg.configured || pg.ok);
     json(res, ready ? 200 : 503, {
@@ -91,12 +91,12 @@ export function createApp() {
 export async function startServer() {
   assertProductionConfig();
   if (isPostgresConfigured()) {
-    const ok = await initPostgresRuntime();
-    if (ok) setPostgresMode(true);
-    logger.info('database runtime', { engine: ok ? 'postgres' : 'sqlite', schemaVersion: ok ? 5 : undefined });
+    const pgImpl = await initPostgresRuntime();
+    if (pgImpl) setDbImpl(pgImpl);
+    logger.info('database runtime', { engine: pgImpl ? 'postgres' : 'sqlite' });
   }
   getDb();
-  const seeded = seedPlatformData();
+  const seeded = await seedPlatformData();
   logger.info('platform catalog seeded', seeded);
   const app = createApp();
   startScheduler();
@@ -119,7 +119,7 @@ export async function startServer() {
       try {
         stopScheduler();
         await closePgPool();
-        closeDb();
+        await closeDb();
         logger.info('graceful shutdown complete');
         process.exit(0);
       } catch (e) {

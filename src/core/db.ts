@@ -338,7 +338,7 @@ CREATE INDEX IF NOT EXISTS idx_pwreset_user ON password_resets(user_id);
  * Additive column changes are guarded by PRAGMA table_info so re-runs and
  * upgrades of existing databases are safe. A failing migration aborts boot
  * instead of leaving a half-migrated schema silently in place. */
-export const CURRENT_SCHEMA_VERSION = 5;
+export const CURRENT_SCHEMA_VERSION = 6;
 
 function columnExists(db: DatabaseSyncType, table: string, column: string): boolean {
   const rows = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
@@ -463,39 +463,93 @@ export function applyMigrations(db: DatabaseSyncType): number {
     db.exec('CREATE INDEX IF NOT EXISTS idx_vr_org ON validation_rules(org_id)');
     record(5, 'four-product-architecture');
   }
+  if (applied < 6) {
+    // Custom-object layouts: per-object ordered list/detail field selection.
+    addColumnIfMissing(db, 'custom_objects', 'layout', 'TEXT');
+    record(6, 'custom-object-layouts');
+  }
   return getMigrationVersion(db);
 }
 
-export function dbHealth(): { ok: boolean; schemaVersion: number } {
-  if (_pgMode) return { ok: true, schemaVersion: CURRENT_SCHEMA_VERSION };
-  try {
-    const db = getDb();
-    const r = db.prepare('SELECT COUNT(*) AS c FROM users').get() as { c: number };
-    return { ok: typeof r.c === 'number', schemaVersion: getMigrationVersion(db) };
-  } catch {
-    return { ok: false, schemaVersion: 0 };
+/* ---------------- Async Db facade (SQLite + PostgreSQL) ----------------
+ * All repositories run against this async interface. SQLite (node:sqlite,
+ * synchronous under the hood) and PostgreSQL (pg pool, see core/postgres.ts)
+ * both implement it. Statements are async: callers MUST await every call.
+ * SQL uses `?` placeholders on both engines (the PostgreSQL implementation
+ * converts them to $n); shared SQL must avoid engine-specific syntax. */
+
+export type DbEngine = 'sqlite' | 'postgres';
+
+export interface DbStatement {
+  get<T = Record<string, unknown>>(...params: unknown[]): Promise<T | undefined>;
+  all<T = Record<string, unknown>>(...params: unknown[]): Promise<T[]>;
+  run(...params: unknown[]): Promise<{ changes: number }>;
+}
+
+export interface Db {
+  readonly engine: DbEngine;
+  prepare(sql: string): DbStatement;
+  exec(sql: string): Promise<void>;
+  get<T = Record<string, unknown>>(sql: string, ...params: unknown[]): Promise<T | undefined>;
+  all<T = Record<string, unknown>>(sql: string, ...params: unknown[]): Promise<T[]>;
+  run(sql: string, ...params: unknown[]): Promise<{ changes: number }>;
+  transaction<T>(fn: (tx: Db) => Promise<T>): Promise<T>;
+}
+
+function normParams(params: unknown[]): unknown[] {
+  return params.map((v) => (v === undefined ? null : v));
+}
+
+class SqliteDb implements Db {
+  readonly engine = 'sqlite' as const;
+  private txDepth = 0;
+  constructor(private raw: DatabaseSyncType) {}
+
+  prepare(sql: string): DbStatement {
+    const stmt = this.raw.prepare(sql);
+    return {
+      get: async (...params: unknown[]) => stmt.get(...(normParams(params) as never[])) as never,
+      all: async (...params: unknown[]) => stmt.all(...(normParams(params) as never[])) as never[],
+      run: async (...params: unknown[]) => {
+        const r = stmt.run(...(normParams(params) as never[]));
+        return { changes: Number(r.changes ?? 0) };
+      },
+    };
+  }
+  async exec(sql: string): Promise<void> { this.raw.exec(sql); }
+  async get<T = Record<string, unknown>>(sql: string, ...params: unknown[]): Promise<T | undefined> {
+    return this.prepare(sql).get<T>(...params);
+  }
+  async all<T = Record<string, unknown>>(sql: string, ...params: unknown[]): Promise<T[]> {
+    return this.prepare(sql).all<T>(...params);
+  }
+  async run(sql: string, ...params: unknown[]): Promise<{ changes: number }> {
+    return this.prepare(sql).run(...params);
+  }
+  async transaction<T>(fn: (tx: Db) => Promise<T>): Promise<T> {
+    const depth = ++this.txDepth;
+    this.raw.exec(depth === 1 ? 'BEGIN' : `SAVEPOINT sp${depth}`);
+    try {
+      const result = await fn(this);
+      this.raw.exec(depth === 1 ? 'COMMIT' : `RELEASE sp${depth}`);
+      return result;
+    } catch (e) {
+      try { this.raw.exec(depth === 1 ? 'ROLLBACK' : `ROLLBACK TO sp${depth}`); } catch { /* ignore */ }
+      throw e;
+    } finally {
+      this.txDepth--;
+    }
   }
 }
 
-export function closeDb(): void {
-  if (_db) {
-    try { _db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); } catch { /* ignore */ }
-    try { _db.close(); } catch { /* ignore */ }
-    _db = null;
-  }
-}
+let _impl: Db | null = null;
+let _sqliteVersion = 0;
 
-/** When set (postgres runtime mode), getDb() returns the pg compat facade. */
-let _pgMode = false;
-export function setPostgresMode(on: boolean): void { _pgMode = on; }
-export function isPostgresMode(): boolean { return _pgMode; }
+/** Install the active engine implementation (PostgreSQL runtime mode). */
+export function setDbImpl(impl: Db): void { _impl = impl; }
+export function dbEngine(): DbEngine { return _impl ? _impl.engine : 'sqlite'; }
 
-export function getDb(): DatabaseSyncType {
-  if (_pgMode) {
-    // Lazy require to avoid a static cycle (core/postgres imports core/config only).
-    const { pgCompatDb } = _require('./postgres.js') as typeof import('./postgres.js');
-    return pgCompatDb() as unknown as DatabaseSyncType;
-  }
+function openSqlite(): DatabaseSyncType {
   if (_db) return _db;
   const dbPath = config.databasePath;
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -504,37 +558,39 @@ export function getDb(): DatabaseSyncType {
   db.exec('PRAGMA busy_timeout = 5000');
   db.exec('PRAGMA foreign_keys = ON');
   db.exec(schemaSql());
-  const version = applyMigrations(db);
+  _sqliteVersion = applyMigrations(db);
   _db = db;
-  logger.info('database ready (node:sqlite)', { path: dbPath, schemaVersion: version });
+  logger.info('database ready (node:sqlite)', { path: dbPath, schemaVersion: _sqliteVersion });
   return db;
 }
 
-/** Lightweight query helpers. */
-export function row<T = Record<string, unknown>>(stmt: ReturnType<DatabaseSyncType['prepare']>, params: unknown[] = []): T | undefined {
-  return stmt.get(...(params as never[])) as T | undefined;
-}
-export function rows<T = Record<string, unknown>>(stmt: ReturnType<DatabaseSyncType['prepare']>, params: unknown[] = []): T[] {
-  return stmt.all(...(params as never[])) as T[];
-}
-
-/** Insert a record from a plain object; keys map to columns. */
-export function insert(db: DatabaseSyncType, table: string, data: Record<string, unknown>): void {
-  const cols = Object.keys(data);
-  const placeholders = cols.map(() => '?').join(', ');
-  const sql = `INSERT INTO ${table} (${cols.join(', ')}) VALUES (${placeholders})`;
-  db.prepare(sql).run(...(cols.map((c) => data[c]) as never[]));
+/** Active database facade. In PostgreSQL mode (set at boot) this is the pg-backed implementation. */
+export function getDb(): Db {
+  if (_impl) return _impl;
+  _impl = new SqliteDb(openSqlite());
+  return _impl;
 }
 
-export function update(
-  db: DatabaseSyncType,
-  table: string,
-  id: string,
-  data: Record<string, unknown>,
-  idColumn = 'id',
-): void {
-  const cols = Object.keys(data);
-  const set = cols.map((c) => `${c} = ?`).join(', ');
-  const sql = `UPDATE ${table} SET ${set} WHERE ${idColumn} = ?`;
-  db.prepare(sql).run(...(cols.map((c) => data[c]) as never[]), id);
+export async function dbHealth(): Promise<{ ok: boolean; schemaVersion: number; engine: DbEngine }> {
+  try {
+    const db = getDb();
+    const r = await db.prepare('SELECT COUNT(*) AS c FROM users').get<{ c: number | string }>();
+    return {
+      // PostgreSQL returns int8 (COUNT) as a string via the pg driver.
+      ok: r !== undefined && Number.isFinite(Number(r.c)),
+      schemaVersion: db.engine === 'postgres' ? CURRENT_SCHEMA_VERSION : (_sqliteVersion || CURRENT_SCHEMA_VERSION),
+      engine: db.engine,
+    };
+  } catch {
+    return { ok: false, schemaVersion: 0, engine: dbEngine() };
+  }
+}
+
+export async function closeDb(): Promise<void> {
+  if (_db) {
+    try { _db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); } catch { /* ignore */ }
+    try { _db.close(); } catch { /* ignore */ }
+    _db = null;
+  }
+  _impl = null;
 }

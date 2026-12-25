@@ -1,20 +1,27 @@
 import { createRequire } from 'node:module';
+import fs from 'node:fs';
+import path from 'node:path';
 import { config } from './config.js';
 import { logger } from './logger.js';
+import type { Db, DbStatement } from './db.js';
 
 /*
- * PostgreSQL production adapter (pool + health).
+ * PostgreSQL runtime adapter.
  *
- * The application runtime currently executes against SQLite locally/tests
- * via src/core/db.ts (sync API). This module provides the production
- * PostgreSQL connection layer (pooling, health checks, graceful close)
- * used by readiness checks and the migration path in
- * db/migrations/postgres/. DATABASE_URL is optional: when unset the app
- * stays on SQLite and readiness simply reports postgres as not configured.
- * The driver is loaded lazily via createRequire so the app boots fine
- * without a Postgres server in development.
+ * When DATABASE_URL is configured, startup applies the SQL migrations in
+ * db/migrations/postgres/ and installs PgDb as the active Db implementation
+ * (see core/db.ts). Every repository then executes over the pg pool with
+ *one guarantee: statements are async and MUST be awaited by callers — there is no
+ * synchronous mode, by design, so unresolved Promises can never leak into
+ * API responses unnoticed. SQLite (node:sqlite) remains the zero-config
+ * dev/test engine behind the same interface.
+ *
+ * Dialect notes: shared repository SQL uses `?` placeholders (converted to
+ * $n here), INTEGER flags (booleans are normalized to 1/0), and avoids
+ * SQLite-only syntax. Column introspection branches on Db.engine.
  */
 type PgPool = import('pg').Pool;
+type PgPoolClient = import('pg').PoolClient;
 
 let _pool: PgPool | null = null;
 
@@ -58,119 +65,104 @@ export async function closePgPool(): Promise<void> {
   }
 }
 
-/* ---------------- Runtime adapter (PostgreSQL as primary runtime) ----------------
- *
- * When DATABASE_URL is configured, the server boots in "postgres mode":
- *   - migrations (db/migrations/postgres/001..004) are applied on startup;
- *   - a compatibility facade (PgCompatDb) mirrors the subset of the
- *     node:sqlite API the repositories use (prepare().get/all/run,
- *     exec, transaction) with an internal queue so existing synchronous
- *     call sites keep working while queries execute sequentially over
- *     the pg pool with $n placeholders.
- *
- * This is an honest incremental step: it makes PostgreSQL the actual
- * runtime database for production deployments (DATABASE_URL set) while
- * SQLite remains the zero-config dev/test engine. Callers must await
- * `initPostgresRuntime()` before serving requests in postgres mode.
- */
-import fs from 'node:fs';
-import path from 'node:path';
+/* ---------------- PgDb: the async Db implementation over pg ---------------- */
 
-export interface PgCompatStatement {
-  get(...params: unknown[]): Promise<unknown>;
-  all(...params: unknown[]): Promise<unknown[]>;
-  run(...params: unknown[]): Promise<{ changes: number; lastInsertRowid: number }>;
+interface PgRunner {
+  query(sql: string, params?: unknown[]): Promise<{ rows: unknown[]; rowCount: number | null }>;
 }
 
-class PgCompatStatementImpl implements PgCompatStatement {
-  constructor(private queue: (sql: string, params: unknown[]) => Promise<unknown[]>, private sql: string) {}
-  private convertParams(): { sql: string } {
-    let i = 0;
-    return { sql: this.sql.replace(/\?/g, () => `$${++i}`) };
-  }
-  async get(...params: unknown[]): Promise<unknown> {
-    const { sql } = this.convertParams();
-    const rows = await this.queue(sql, params);
-    return rows[0];
-  }
-  async all(...params: unknown[]): Promise<unknown[]> {
-    const { sql } = this.convertParams();
-    return this.queue(sql, params);
-  }
-  async run(...params: unknown[]): Promise<{ changes: number; lastInsertRowid: number }> {
-    const { sql } = this.convertParams();
-    await this.queue(sql, params);
-    return { changes: 1, lastInsertRowid: 0 };
-  }
+function toPgSql(sql: string): string {
+  let i = 0;
+  return sql.replace(/\?/g, () => `$${++i}`);
 }
 
-export class PgCompatDb {
-  private chain: Promise<unknown> = Promise.resolve();
-  private _client: import('pg').PoolClient | null = null;
+function normPgParams(params: unknown[]): unknown[] {
+  return params.map((v) => {
+    if (v === undefined) return null;
+    if (typeof v === 'boolean') return v ? 1 : 0;
+    return v;
+  });
+}
 
-  private async ensureClient(): Promise<import('pg').PoolClient> {
-    if (!this._client) this._client = await getPgPool().connect();
-    return this._client;
+export class PgDb implements Db {
+  readonly engine = 'postgres' as const;
+  private txDepth = 0;
+
+  constructor(
+    private runner: PgRunner,
+    private pool: PgPool | null = null,
+  ) {}
+
+  prepare(sql: string): DbStatement {
+    const query = toPgSql(sql);
+    const runner = this.runner;
+    return {
+      get: async (...params: unknown[]) => {
+        const r = await runner.query(query, normPgParams(params));
+        return r.rows[0] as never;
+      },
+      all: async (...params: unknown[]) => {
+        const r = await runner.query(query, normPgParams(params));
+        return r.rows as never[];
+      },
+      run: async (...params: unknown[]) => {
+        const r = await runner.query(query, normPgParams(params));
+        return { changes: r.rowCount ?? 0 };
+      },
+    };
   }
 
-  private enqueue<T>(fn: () => Promise<T>): Promise<T> {
-    const run = this.chain.then(fn, fn);
-    this.chain = run.then(() => undefined, () => undefined);
-    return run;
+  async exec(sql: string): Promise<void> {
+    await this.runner.query(sql);
   }
 
-  prepare(sql: string): PgCompatStatement {
-    return new PgCompatStatementImpl(
-      (q, params) => this.enqueue(async () => {
-        const client = await this.ensureClient();
-        const res = await client.query(q, params as unknown[]);
-        return (res.rows ?? []) as unknown[];
-      }),
-      sql,
-    );
+  async get<T = Record<string, unknown>>(sql: string, ...params: unknown[]): Promise<T | undefined> {
+    return this.prepare(sql).get<T>(...params);
   }
 
-  exec(sql: string): unknown {
-    return this.enqueue(async () => {
-      const client = await this.ensureClient();
-      await client.query(sql);
-      return undefined;
-    });
+  async all<T = Record<string, unknown>>(sql: string, ...params: unknown[]): Promise<T[]> {
+    return this.prepare(sql).all<T>(...params);
   }
 
-  transaction<T>(fn: () => T): () => Promise<T> {
-    return async () => {
-      const client = await this.ensureClient();
-      await client.query('BEGIN');
+  async run(sql: string, ...params: unknown[]): Promise<{ changes: number }> {
+    return this.prepare(sql).run(...params);
+  }
+
+  async transaction<T>(fn: (tx: Db) => Promise<T>): Promise<T> {
+    if (this.pool) {
+      const client: PgPoolClient = await this.pool.connect();
       try {
-        const result = await fn();
+        await client.query('BEGIN');
+        const result = await fn(new PgDb(client, null));
         await client.query('COMMIT');
         return result;
       } catch (e) {
         await client.query('ROLLBACK').catch(() => undefined);
-        return Promise.reject(e);
+        throw e;
+      } finally {
+        client.release();
       }
-    };
-  }
-
-  async close(): Promise<void> {
-    if (this._client) {
-      try { this._client.release(); } catch { /* ignore */ }
-      this._client = null;
     }
-    this.chain = Promise.resolve();
+    // Already on a pinned client: nest via SAVEPOINT.
+    const depth = ++this.txDepth;
+    await this.runner.query(`SAVEPOINT sp${depth}`);
+    try {
+      const result = await fn(this);
+      await this.runner.query(`RELEASE sp${depth}`);
+      return result;
+    } catch (e) {
+      await this.runner.query(`ROLLBACK TO sp${depth}`).catch(() => undefined);
+      throw e;
+    } finally {
+      this.txDepth--;
+    }
   }
-}
-
-let _compatDb: PgCompatDb | null = null;
-export function pgCompatDb(): PgCompatDb {
-  if (!_compatDb) _compatDb = new PgCompatDb();
-  return _compatDb;
 }
 
 export async function applyPostgresMigrations(): Promise<number[]> {
   const pool = getPgPool();
-  await pool.query('CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())');
+  // Must match db/migrations/postgres/001_initial.sql (applied_at BIGINT epoch-ms).
+  await pool.query('CREATE TABLE IF NOT EXISTS schema_migrations (version BIGINT PRIMARY KEY, name TEXT NOT NULL, applied_at BIGINT NOT NULL)');
   const migDir = path.resolve(process.cwd(), 'db/migrations/postgres');
   const files = fs.existsSync(migDir)
     ? fs.readdirSync(migDir).filter((f) => /^\d+_.*\.sql$/.test(f)).sort()
@@ -178,14 +170,17 @@ export async function applyPostgresMigrations(): Promise<number[]> {
   const applied: number[] = [];
   for (const file of files) {
     const version = parseInt(file.slice(0, 3), 10);
-    const existing = await pool.query('SELECT version FROM schema_migrations WHERE version = $1', [version]);
+    // Track by filename: file numbers (001..005) intentionally differ from the
+    // canonical schema versions recorded inside the files (1..6), so a
+    // version-based check would wrongly skip files.
+    const existing = await pool.query('SELECT version FROM schema_migrations WHERE name = $1', [file]);
     if (existing.rows.length) { applied.push(version); continue; }
     const sql = fs.readFileSync(path.join(migDir, file), 'utf8');
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
       await client.query(sql);
-      await client.query('INSERT INTO schema_migrations (version, name) VALUES ($1, $2)', [version, file]);
+      await client.query('INSERT INTO schema_migrations (version, name, applied_at) VALUES ($1, $2, $3) ON CONFLICT (version) DO NOTHING', [version, file, Date.now()]);
       await client.query('COMMIT');
       applied.push(version);
     } catch (e) {
@@ -198,10 +193,11 @@ export async function applyPostgresMigrations(): Promise<number[]> {
   return applied;
 }
 
-/** Initialize PostgreSQL runtime mode. Returns true when postgres mode is active. */
-export async function initPostgresRuntime(): Promise<boolean> {
-  if (!isPostgresConfigured()) return false;
+/** Initialize PostgreSQL runtime mode. Returns the PgDb implementation to install, or null when not configured. */
+export async function initPostgresRuntime(): Promise<PgDb | null> {
+  if (!isPostgresConfigured()) return null;
   const applied = await applyPostgresMigrations();
   logger.info('postgres runtime initialized', { migrations: applied.join(',') });
-  return true;
+  const pool = getPgPool();
+  return new PgDb(pool, pool);
 }
