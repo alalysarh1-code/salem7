@@ -245,3 +245,37 @@ textarea:focus-visible, [tabindex]:focus-visible {
 }
 .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
 .new-row-indent { margin-inline-start: 4px; }
+
+/* ---- Automation visual builder canvas ---- */
+.wf-toolbar{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:8px 0}
+.wf-canvas{position:relative;height:440px;overflow:auto;border:1px solid var(--border,#e5e7eb);border-radius:10px;background-color:var(--card,#fff);background-image:radial-gradient(circle,#d4d4d8 1px,transparent 1px);background-size:22px 22px;touch-action:none}
+.wf-sizer{position:relative}
+.wf-world{position:absolute;top:0;left:0;transform-origin:0 0}
+.wf-edges{position:absolute;top:0;left:0;overflow:visible;pointer-events:none}
+.wf-edges path{fill:none}
+.wf-edge{stroke:#94a3b8;stroke-width:2}
+.wf-edge.true{stroke:#16a34a}
+.wf-edge.false{stroke:#dc2626}
+.wf-edge-hit{stroke:transparent;stroke-width:12;pointer-events:stroke;cursor:pointer}
+.wf-nodes{position:absolute;top:0;left:0}
+.wf-node{position:absolute;width:200px;height:72px;box-sizing:border-box;background:var(--card,#fff);border:1px solid var(--border,#e5e7eb);border-radius:10px;padding:8px 12px;box-shadow:0 1px 3px rgba(0,0,0,.08);cursor:grab;user-select:none;-webkit-user-select:none}
+.wf-node.selected{outline:2px solid #2563eb;outline-offset:1px}
+.wf-node:focus-visible{outline:2px solid #2563eb;outline-offset:2px}
+.wf-node-head{display:flex;justify-content:space-between;align-items:center}
+.wf-node-type{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em}
+.wf-entry-badge{color:#16a34a;font-size:11px}
+.wf-node-title{font-weight:600;font-size:13px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wf-node-meta{display:flex;gap:6px;align-items:center;margin-top:2px}
+.wf-port{position:absolute;width:16px;height:16px;border-radius:50%;border:2px solid #fff;background:#64748b;z-index:3;cursor:crosshair;box-shadow:0 0 0 1px rgba(0,0,0,.15)}
+.wf-port.in{left:-9px;top:50%;margin-top:-8px}
+.wf-port.out{right:-9px;top:50%;margin-top:-8px}
+.wf-port.out.true{top:14px;margin-top:0;background:#16a34a}
+.wf-port.out.false{bottom:14px;top:auto;margin-top:0;background:#dc2626}
+.wf-canvas:focus-visible{outline:2px solid #2563eb;outline-offset:2px}
+
+/* ---- Pipeline board drag-and-drop ---- */
+.pipe-col{transition:background .15s}
+.pipe-col.drag-over{background:#eef4ff;outline:2px dashed #2563eb;outline-offset:-4px}
+.pipe-card{cursor:grab}
+.pipe-card:active{cursor:grabbing}
+.pipe-card.dragging{opacity:.45}

@@ -566,21 +566,85 @@ async function viewCrm(v) {
     if (!board || entity !== 'opportunities') return;
     const d = await api('/api/crm/pipeline/board').catch(() => null);
     if (!d || !d.columns) { board.innerHTML = ''; return; }
-    const stagesJson = JSON.stringify(d.stages);
-    board.innerHTML = `<h3 class="section-title">🚀 ${esc(isAr() ? 'لوحة خط المبيعات (اسحب بالاختيار لتغيير المرحلة)' : 'Sales pipeline board (change stage via select)')}</h3>
+    const ar = isAr();
+    board.innerHTML = `<h3 class="section-title">🚀 ${esc(ar ? 'لوحة خط المبيعات — اسحب البطاقة لتغيير المرحلة' : 'Sales pipeline board — drag a card to change its stage')}</h3>
+      <p class="hint">${esc(ar ? 'اسحب البطاقات بين الأعمدة لتغيير المرحلة فوراً؛ يُحفظ التغيير في قاعدة البيانات مباشرة. القائمة داخل كل بطاقة بديل متاح للوحة المفاتيح واللمس.' : 'Drag cards between columns to change stage instantly; the change is saved to the database immediately. The in-card select remains as a keyboard/touch alternative.')}</p>
       <div style="display:flex;gap:10px;overflow-x:auto;padding-bottom:8px">${d.columns.map((c) => `
-        <div class="card" style="min-width:230px;flex:0 0 230px">
+        <div class="card pipe-col" data-stage="${esc(c.stage)}" style="min-width:230px;flex:0 0 230px">
           <h4 style="margin:0 0 4px">${esc(c.stage)}</h4>
           <div class="hint">${esc(c.count)} · ${esc(fmtMoney(c.total))} · ⚖ ${esc(fmtMoney(c.weighted))}</div>
-          ${c.items.map((o) => `<div style="border:1px solid var(--border,#e5e7eb);border-radius:8px;padding:8px;margin-top:8px">
+          <div class="pipe-items" data-items-for="${esc(c.stage)}">
+          ${c.items.map((o) => `<div class="pipe-card" draggable="true" data-opp="${o.id}" data-stage="${esc(o.stage || c.stage)}" style="border:1px solid var(--border,#e5e7eb);border-radius:8px;padding:8px;margin-top:8px;background:var(--card,#fff)">
             <strong>${esc(o.name)}</strong><div class="hint">${esc(fmtMoney(o.amount))} · ${esc(o.probability || 0)}%${o.forecast_category ? ' · ' + esc(o.forecast_category) : ''}</div>
-            <select data-move="${o.id}" style="width:100%;margin-top:6px">${d.stages.map((s) => `<option value="${esc(s)}" ${String(o.stage || '') === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>
+            <select data-move="${o.id}" aria-label="${esc(ar ? 'نقل الصفقة إلى مرحلة أخرى' : 'Move deal to another stage')}" style="width:100%;margin-top:6px">${d.stages.map((s) => `<option value="${esc(s)}" ${String(o.stage || '') === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>
           </div>`).join('')}
+          </div>
         </div>`).join('')}</div>`;
-    void stagesJson;
+    // Keyboard/touch fallback: the in-card select drives the same PATCH.
     $$('[data-move]', board).forEach((s) => s.onchange = async () => {
-      await api(`/api/crm/opportunities/${s.dataset.move}`, { method: 'PATCH', body: { stage: s.value } });
-      toast(t('saved'), 'ok'); loadBoard(); load($('#crmSearch').value);
+      try {
+        await api(`/api/crm/opportunities/${s.dataset.move}`, { method: 'PATCH', body: { stage: s.value } });
+        toast(t('saved'), 'ok'); loadBoard(); load($('#crmSearch').value);
+      } catch (e) {
+        toast((ar ? 'تعذّر نقل الصفقة: ' : 'Could not move deal: ') + e.message, 'err');
+        loadBoard();
+      }
+    });
+    // Drag & drop: optimistic move, server PATCH, rollback + clear error on failure.
+    let dragEl = null, dragFromCol = null, dragNextSibling = null;
+    const clearMarks = () => $$('.pipe-col.drag-over', board).forEach((c) => c.classList.remove('drag-over'));
+    $$('.pipe-card', board).forEach((card) => {
+      card.addEventListener('dragstart', (e) => {
+        dragEl = card;
+        dragFromCol = card.closest('.pipe-col');
+        dragNextSibling = card.nextElementSibling;
+        card.classList.add('dragging');
+        try { e.dataTransfer.setData('text/plain', card.dataset.opp); e.dataTransfer.effectAllowed = 'move'; } catch (err) {}
+      });
+      card.addEventListener('dragend', () => {
+        card.classList.remove('dragging');
+        clearMarks();
+      });
+    });
+    $$('.pipe-col', board).forEach((col) => {
+      col.addEventListener('dragover', (e) => { e.preventDefault(); col.classList.add('drag-over'); });
+      col.addEventListener('dragleave', () => col.classList.remove('drag-over'));
+      col.addEventListener('drop', async (e) => {
+        e.preventDefault();
+        col.classList.remove('drag-over');
+        if (!dragEl) return;
+        const targetStage = col.dataset.stage;
+        const fromStage = dragEl.dataset.stage;
+        const oppId = dragEl.dataset.opp;
+        const movedEl = dragEl;
+        dragEl = null;
+        if (targetStage === fromStage) return;
+        const itemsHost = col.querySelector('[data-items-for]');
+        const originHost = dragFromCol ? dragFromCol.querySelector('[data-items-for]') : null;
+        const sel = movedEl.querySelector('[data-move]');
+        // Optimistic move for instant feedback; the PATCH below is the truth.
+        itemsHost.appendChild(movedEl);
+        movedEl.dataset.stage = targetStage;
+        if (sel) sel.value = targetStage;
+        try {
+          await api('/api/crm/opportunities/' + oppId, { method: 'PATCH', body: { stage: targetStage } });
+          movedEl.classList.remove('dragging');
+          toast(t('saved'), 'ok');
+          loadBoard(); load($('#crmSearch').value);
+        } catch (err) {
+          // Roll back to the exact original position and say why it failed.
+          movedEl.dataset.stage = fromStage;
+          if (originHost) {
+            if (dragNextSibling && dragNextSibling.parentElement === originHost) originHost.insertBefore(movedEl, dragNextSibling);
+            else originHost.appendChild(movedEl);
+          }
+          if (sel) sel.value = fromStage;
+          movedEl.classList.remove('dragging');
+          toast((ar ? 'تعذّر نقل الصفقة إلى «' : 'Could not move deal to "') + targetStage + (ar ? '»: ' : '": ') + err.message + (ar ? ' — أُعيدت البطاقة وأعد المحاولة.' : ' — card restored, please retry.'), 'err');
+        }
+        dragNextSibling = null;
+        dragFromCol = null;
+      });
     });
   }
   await load('');
@@ -1097,7 +1161,7 @@ const WF_PRESETS = {
 async function viewAutomation(v) {
   const [wfs, runs, agents] = await Promise.all([api('/api/automation/workflows'), api('/api/automation/runs?limit=20'), loadAgents()]);
   const rows = (wfs.items || []).map((w) => `<tr><td><strong>${esc(w.name)}</strong><div class="hint">${esc(w.description || '')}</div></td><td class="mono">${esc(JSON.stringify(w.trigger))}</td><td>${badge(w.status)}</td>
-    <td><div class="row-actions"><button class="btn sm ghost" data-wfview="${w.id}">${esc(t('view'))}</button><button class="btn sm primary" data-wfrun="${w.id}">▶ ${esc(t('run'))}</button><button class="btn sm danger" data-wfdel="${w.id}">${esc(t('delete'))}</button></div></td></tr>`).join('');
+    <td><div class="row-actions"><button class="btn sm ghost" data-wfview="${w.id}">${esc(t('view'))}</button><button class="btn sm ghost" data-wfedit="${w.id}">${esc(isAr() ? 'تحرير مرئي' : 'Edit')}</button><button class="btn sm primary" data-wfrun="${w.id}">▶ ${esc(t('run'))}</button><button class="btn sm danger" data-wfdel="${w.id}">${esc(t('delete'))}</button></div></td></tr>`).join('');
   const runRows = (runs.items || []).map((r) => `<tr><td>${esc(fmtDate(r.started_at))}</td><td class="mono">${esc(String(r.workflow_id).slice(0, 14))}…</td><td>${badge(r.status)}</td><td>${r.status === 'running' ? `<button class="btn sm danger" data-runcancel="${r.id}">${esc(isAr() ? 'إلغاء' : 'Cancel')}</button>` : ''}</td></tr>`).join('');
   v.innerHTML = `
     <div class="grid cols-2">
@@ -1111,7 +1175,7 @@ async function viewAutomation(v) {
           <option value="webhook">${esc(isAr() ? 'Webhook خارجي (موقّع HMAC)' : 'External webhook (HMAC-signed)')}</option></select></label>
         <label><span>${esc(isAr() ? 'اسم الحدث / الدقائق للجدولة / سر الـ Webhook' : 'Event name / schedule minutes / webhook secret')}</span><input id="wfEvent" value="lead.created"></label>
         <p class="hint">${esc(isAr() ? 'للمحفّز الخارجي استخدم: POST /api/automation/webhook/{workflowId} مع ترويسات x-enjaz-signature (HMAC-SHA256 للسر أعلاه) و x-enjaz-timestamp و x-enjaz-delivery-id (اختياري، لمنع التكرار).' : 'For the webhook trigger use POST /api/automation/webhook/{workflowId} with headers x-enjaz-signature (HMAC-SHA256 of the secret above), x-enjaz-timestamp and x-enjaz-delivery-id (optional, prevents duplicates).')}</p>
-        <label><span>${esc(isAr() ? 'لوحة العقد — انقر لإضافة خطوة' : 'Node palette — click to add a step')}</span>
+        <label><span>${esc(isAr() ? 'لوحة العقد — انقر لإضافة عقدة، ثم اسحبها واربطها بالعقد الأخرى' : 'Node palette — click to add a node, then drag and link it')}</span>
           <div class="tag-row">
             <button class="btn sm" data-node="create_task" type="button">${esc(isAr() ? 'مهمة' : 'Create task')}</button>
             <button class="btn sm" data-node="create_lead" type="button">${esc(isAr() ? 'عميل محتمل' : 'Create lead')}</button>
@@ -1121,12 +1185,28 @@ async function viewAutomation(v) {
             <button class="btn sm" data-node="notify" type="button">${esc(isAr() ? 'إشعار' : 'Notify')}</button>
             <button class="btn sm" data-node="update_record" type="button">${esc(isAr() ? 'تحديث سجل' : 'Update record')}</button>
             <button class="btn sm" data-node="send_webhook" type="button">${esc(isAr() ? 'إرسال لقناة' : 'Send via channel')}</button>
+            <button class="btn sm" data-node="call_api" type="button">${esc(isAr() ? 'استدعاء API' : 'Call API')}</button>
             <button class="btn sm" data-node="delay" type="button">${esc(isAr() ? 'تأخير' : 'Delay')}</button>
             <button class="btn sm" data-node="loop" type="button">${esc(isAr() ? 'حلقة (تكرار)' : 'Loop (repeat)')}</button>
           </div></label>
-        <label><span>${esc(isAr() ? 'الخطوات (JSON)' : 'Steps (JSON)')}</span><textarea id="wfSteps" rows="7">[]</textarea></label>
-        <div id="wfStepList" aria-label="${esc(isAr() ? 'خطوات سير العمل — اسحب لإعادة الترتيب' : 'Workflow steps — drag to reorder')}" style="margin-bottom:12px"></div>
-        <p class="hint">${esc(isAr() ? 'اسحب الخطوات لإعادة ترتيبها، أو استخدم الأسهم. الحلقة تنفّذ خطواتها الفرعية بعدد مرات محدد (بحد أقصى 25).' : 'Drag steps to reorder, or use the arrows. A loop repeats its child steps a bounded number of times (max 25).')}</p>
+        <div class="wf-toolbar" role="toolbar" aria-label="${esc(isAr() ? 'أدوات اللوحة' : 'Canvas tools')}">
+          <button class="btn sm" id="wfZoomOut" type="button" aria-label="${esc(isAr() ? 'تصغير' : 'Zoom out')}">−</button>
+          <span id="wfZoomLabel" class="mono" aria-live="polite">100%</span>
+          <button class="btn sm" id="wfZoomIn" type="button" aria-label="${esc(isAr() ? 'تكبير' : 'Zoom in')}">＋</button>
+          <button class="btn sm" id="wfZoomFit" type="button">${esc(isAr() ? 'ملاءمة الشاشة' : 'Fit')}</button>
+          <button class="btn sm" id="wfAutoLayout" type="button">${esc(isAr() ? 'ترتيب تلقائي' : 'Auto-layout')}</button>
+          <button class="btn sm" id="wfValidate" type="button">${esc(isAr() ? 'تحقق من المخطط' : 'Validate graph')}</button>
+        </div>
+        <div id="wfCanvas" class="wf-canvas" tabindex="0" role="application" aria-label="${esc(isAr() ? 'لوحة سير العمل — اسحب العقد لترتيبها، واسحب من منفذ الخروج إلى منفذ الدخول للربط، واستخدم الأسهم لتحريك العقدة المحددة' : 'Workflow canvas — drag nodes to arrange, drag from an output port to an input port to link, arrow keys nudge the selected node')}">
+          <div id="wfSizer" class="wf-sizer"><div id="wfWorld" class="wf-world"><svg id="wfEdges" class="wf-edges" aria-hidden="true"></svg><div id="wfNodes" class="wf-nodes"></div></div></div>
+        </div>
+        <div id="wfValidateResult" class="hint" role="status" style="margin-top:6px"></div>
+        <div id="wfNodeConfig"></div>
+        <p class="hint" style="margin-top:8px">${esc(isAr() ? 'اسحب العقد لتحريكها، واسحب من منفذ الخروج (أخضر/أحمر للشرط) إلى منفذ الدخول لربطها، وانقر على أي رابط لحذفه. الحلقة تنفّذ خطواتها الفرعية بعدد مرات محدد (بحد أقصى 25). تُحفظ المواضع والروابط مع سير العمل وتنفّذها الخادمية فعلياً.' : 'Drag nodes to move them, drag from an output port (green/red for conditions) to an input port to link, click any link to delete it. A loop repeats its child steps a bounded number of times (max 25). Positions and links are saved with the workflow and executed by the server for real.')}</p>
+        <details style="margin-top:8px"><summary>${esc(isAr() ? 'الخطوات كـ JSON متقدم' : 'Steps as advanced JSON')}</summary>
+          <label><span>${esc(isAr() ? 'الخطوات (JSON)' : 'Steps (JSON)')}</span><textarea id="wfSteps" rows="7">[]</textarea></label>
+          <p class="hint" id="wfJsonError" role="alert" style="color:#b91c1c"></p>
+        </details>
         <div class="tag-row" style="margin-bottom:12px">
           <button class="btn sm" data-preset="lead" type="button">${esc(isAr() ? 'قالب: متابعة عميل' : 'Preset: lead follow-up')}</button>
           <button class="btn sm" data-preset="ticket" type="button">${esc(isAr() ? 'قالب: فرز دعم' : 'Preset: ticket triage')}</button>
@@ -1151,71 +1231,609 @@ async function viewAutomation(v) {
     $('#wfEvent').value = p.trigger.event || p.trigger.webhook_secret || '';
     syncStepsArr(p.steps);
   });
+  /* ============ Visual workflow builder (canvas) ============
+   * The steps array (mirrored in the JSON textarea) is the source of truth.
+   * Nodes carry ids + explicit links (next / next_true / next_false) which
+   * the server executes for real; x/y are canvas positions saved with the
+   * workflow. Legacy step lists (no links) are materialized into a linked
+   * chain when loaded here, preserving their sequential/branch semantics. */
   const NODE_TEMPLATES = {
     create_task: { type: 'create_task', title: 'Follow up', priority: 'normal' },
     create_lead: { type: 'create_lead', title: 'New lead', source: 'automation' },
     delegate_agent: { type: 'delegate_agent', agent_id: '', message: 'Handle this inquiry.' },
-    condition: { type: 'condition', title: 'Intent is support', check: { intent: 'support_issue' } },
+    condition: { type: 'condition', title: 'Intent is support', check: { field: 'intent', op: 'eq', value: 'support_issue' } },
     request_approval: { type: 'request_approval', title: 'Approval needed', message: 'A human decision is required to continue.' },
     notify: { type: 'notify', title: 'Notification', message: 'Workflow event occurred.' },
-    update_record: { type: 'update_record', title: 'Update lead', entity: 'leads', match: { status: 'new' }, patch: { status: 'working' } },
+    update_record: { type: 'update_record', title: 'Update lead', entity: 'leads', fields: { status: 'working' } },
     send_webhook: { type: 'send_webhook', title: 'Send to channel', integration_id: '', text: 'Hello from ENJAZ Automation' },
-    delay: { type: 'delay', title: 'Wait 5 minutes', ms: 300000 },
+    call_api: { type: 'call_api', title: 'Call external API', url: 'https://example.com/hook', method: 'POST', body: { hello: 'world' } },
+    delay: { type: 'delay', title: 'Wait 1 second', ms: 1000 },
     loop: { type: 'loop', title: 'Repeat follow-up', times: 3, steps: [{ type: 'create_task', title: 'Repeated follow-up', priority: 'normal' }] },
   };
-  $$('[data-node]', v).forEach((b) => b.onclick = () => {
-    let arr = []; try { arr = JSON.parse($('#wfSteps').value || '[]'); } catch (e) { arr = []; }
-    if (!Array.isArray(arr)) arr = [];
-    arr.push({ ...NODE_TEMPLATES[b.dataset.node] });
-    syncStepsArr(arr);
-  });
-  function readStepsArr() { try { const a = JSON.parse($('#wfSteps').value || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; } }
-  function syncStepsArr(arr) { $('#wfSteps').value = JSON.stringify(arr, null, 2); renderStepList(); }
-  function renderStepList() {
-    const host = $('#wfStepList'); if (!host) return;
-    const arr = readStepsArr();
-    if (!arr.length) { host.innerHTML = `<p class="hint">${esc(isAr() ? 'لا خطوات بعد — أضف عقداً من اللوحة أعلاه.' : 'No steps yet — add nodes from the palette above.')}</p>`; return; }
-    host.innerHTML = arr.map((st, i) => `<div class="wf-step" draggable="true" data-idx="${i}" style="display:flex;gap:8px;align-items:center;border:1px solid var(--border,#e5e7eb);border-radius:8px;padding:6px 10px;margin-bottom:6px;background:var(--card,#fff)">
-      <span aria-hidden="true" style="cursor:grab;opacity:.6">⠿</span>
-      <span class="badge">${esc(st.type || '?')}</span>
-      <strong style="flex:1">${esc(st.title || st.type || '')}</strong>
-      <button class="btn sm ghost" data-step-up="${i}" type="button" aria-label="${esc(isAr() ? 'نقل لأعلى' : 'Move up')}">↑</button>
-      <button class="btn sm ghost" data-step-down="${i}" type="button" aria-label="${esc(isAr() ? 'نقل لأسفل' : 'Move down')}">↓</button>
-      <button class="btn sm danger" data-step-del="${i}" type="button" aria-label="${esc(isAr() ? 'حذف الخطوة' : 'Delete step')}">✕</button>
-    </div>`).join('');
-    $$('[data-step-up]', host).forEach((b) => b.onclick = () => { const a = readStepsArr(); const i = Number(b.dataset.stepUp); if (i > 0) { [a[i - 1], a[i]] = [a[i], a[i - 1]]; syncStepsArr(a); } });
-    $$('[data-step-down]', host).forEach((b) => b.onclick = () => { const a = readStepsArr(); const i = Number(b.dataset.stepDown); if (i < a.length - 1) { [a[i + 1], a[i]] = [a[i], a[i + 1]]; syncStepsArr(a); } });
-    $$('[data-step-del]', host).forEach((b) => b.onclick = () => { const a = readStepsArr(); a.splice(Number(b.dataset.stepDel), 1); syncStepsArr(a); });
-    $$('.wf-step', host).forEach((el) => {
-      el.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/plain', el.dataset.idx); });
-      el.addEventListener('dragover', (e) => { e.preventDefault(); });
-      el.addEventListener('drop', (e) => {
+  const WF_TYPE_EN = { create_task: 'Task', create_lead: 'Lead', delegate_agent: 'Delegate', condition: 'Condition', request_approval: 'Approval', notify: 'Notify', update_record: 'Update record', send_webhook: 'Send via channel', call_api: 'Call API', delay: 'Delay', loop: 'Loop', action: 'Action' };
+  const WF_TYPE_AR = { create_task: 'مهمة', create_lead: 'عميل محتمل', delegate_agent: 'تفويض', condition: 'شرط', request_approval: 'موافقة', notify: 'إشعار', update_record: 'تحديث سجل', send_webhook: 'إرسال لقناة', call_api: 'استدعاء API', delay: 'تأخير', loop: 'حلقة', action: 'إجراء' };
+  const WF_TYPE_COLORS = { condition: '#16a34a', loop: '#7c3aed', request_approval: '#d97706', create_task: '#2563eb', create_lead: '#0891b2', delegate_agent: '#db2777', notify: '#64748b', update_record: '#0d9488', send_webhook: '#ea580c', call_api: '#9333ea', delay: '#475569', action: '#6b7280' };
+  const NODE_W = 200, NODE_H = 72;
+  let wfScale = 1, wfSelectedId = null, editingWorkflowId = null, wfUid = 0;
+  let linkDrag = null, dragNode = null, panDrag = null;
+
+  function wfNewId() { return 'n' + Date.now().toString(36) + (++wfUid).toString(36); }
+  function wfSteps() { try { const a = JSON.parse($('#wfSteps').value || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; } }
+  function wfWriteSteps(arr) { $('#wfSteps').value = JSON.stringify(arr, null, 2); const je = $('#wfJsonError'); if (je) je.textContent = ''; }
+  function wfById(arr, id) { return arr.find((s) => s.id === id); }
+  function wfLinks(s) { const out = []; if (s.next) out.push({ k: 'next', to: s.next }); if (s.next_true) out.push({ k: 'next_true', to: s.next_true }); if (s.next_false) out.push({ k: 'next_false', to: s.next_false }); return out; }
+  function wfCoerceVal(v) { if (v === 'true') return true; if (v === 'false') return false; if (v.trim() !== '' && !Number.isNaN(Number(v))) return Number(v); return v; }
+
+  function wfMaterialize(arr) {
+    arr.forEach((s) => { if (!s.id) s.id = wfNewId(); });
+    if (arr.some((s) => s.next || s.next_true || s.next_false)) return arr;
+    let tail = null, cond = null, bTrue = null, bFalse = null;
+    const closeBranches = (resumeId) => {
+      if (!cond) return;
+      if (!cond.next_true) cond.next_true = resumeId; else if (bTrue) bTrue.next = resumeId;
+      if (!cond.next_false) cond.next_false = resumeId; else if (bFalse) bFalse.next = resumeId;
+      cond = null; bTrue = null; bFalse = null;
+    };
+    for (const s of arr) {
+      if (s.type === 'condition') {
+        if (cond) closeBranches(s.id);
+        else if (tail) tail.next = s.id;
+        tail = s; cond = s; bTrue = null; bFalse = null;
+      } else if (cond && (s.ifCondition === 'true' || s.ifCondition === 'false')) {
+        const key = s.ifCondition === 'true' ? 'next_true' : 'next_false';
+        if (!cond[key]) cond[key] = s.id;
+        else { const t = key === 'next_true' ? bTrue : bFalse; if (t) t.next = s.id; }
+        if (key === 'next_true') bTrue = s; else bFalse = s;
+        delete s.ifCondition;
+      } else if (cond) {
+        closeBranches(s.id);
+        tail = s;
+      } else {
+        if (tail) tail.next = s.id;
+        tail = s;
+      }
+    }
+    return arr;
+  }
+
+  function wfAutoLayout(arr) {
+    const byIdMap = new Map(arr.map((s) => [s.id, s]));
+    const entry = arr.find((s) => s.entry) || arr[0];
+    const depth = new Map(), slotByDepth = new Map(), seen = new Set();
+    const queue = [];
+    if (entry && entry.id) { depth.set(entry.id, 0); seen.add(entry.id); queue.push(entry.id); }
+    while (queue.length) {
+      const id = queue.shift(); const s = byIdMap.get(id); if (!s) continue;
+      const d = depth.get(id) || 0;
+      for (const l of wfLinks(s)) {
+        if (byIdMap.has(l.to) && !seen.has(l.to)) { seen.add(l.to); depth.set(l.to, d + 1); queue.push(l.to); }
+      }
+    }
+    let maxD = 0; depth.forEach((v) => { if (v > maxD) maxD = v; });
+    for (const s of arr) { if (!seen.has(s.id)) { maxD++; depth.set(s.id, maxD); seen.add(s.id); } }
+    for (const s of arr) {
+      const d = depth.get(s.id) || 0;
+      const slot = slotByDepth.get(d) || 0;
+      slotByDepth.set(d, slot + 1);
+      s.x = 40 + d * 260; s.y = 40 + slot * 150;
+    }
+    return arr;
+  }
+  function wfEnsureLayout(arr) {
+    if (arr.length && arr.every((s) => Number.isFinite(s.x) && Number.isFinite(s.y))) return arr;
+    return wfAutoLayout(arr);
+  }
+  function syncStepsArr(arr) {
+    const steps = wfEnsureLayout(wfMaterialize(JSON.parse(JSON.stringify(arr || []))));
+    wfWriteSteps(steps);
+    renderCanvas();
+  }
+
+  function wfEdgePoint(sx, sy, kind) {
+    if (kind === 'next_true') return { x: sx + NODE_W, y: sy + 22 };
+    if (kind === 'next_false') return { x: sx + NODE_W, y: sy + 50 };
+    return { x: sx + NODE_W, y: sy + 36 };
+  }
+  function wfEdgePath(a, b) {
+    const dx = Math.max(50, Math.abs(b.x - a.x) / 2);
+    return 'M ' + a.x + ' ' + a.y + ' C ' + (a.x + dx) + ' ' + a.y + ', ' + (b.x - dx) + ' ' + b.y + ', ' + b.x + ' ' + b.y;
+  }
+  function drawEdges(arr) {
+    const edges = $('#wfEdges'); if (!edges) return;
+    const byIdMap = new Map(arr.map((s) => [s.id, s]));
+    let h = '';
+    for (const s of arr) {
+      for (const l of wfLinks(s)) {
+        const t = byIdMap.get(l.to); if (!t) continue;
+        const a = wfEdgePoint(s.x || 0, s.y || 0, l.k);
+        const b = { x: t.x || 0, y: (t.y || 0) + 36 };
+        const d = wfEdgePath(a, b);
+        const cls = l.k === 'next_true' ? 'wf-edge true' : l.k === 'next_false' ? 'wf-edge false' : 'wf-edge';
+        h += '<path class="' + cls + '" d="' + d + '"/>';
+        h += '<path class="wf-edge-hit" data-link-from="' + s.id + '" data-link-kind="' + l.k + '" d="' + d + '"/>';
+      }
+    }
+    if (linkDrag) {
+      const src = byIdMap.get(linkDrag.fromId);
+      const a = src ? wfEdgePoint(src.x || 0, src.y || 0, linkDrag.kind) : { x: linkDrag.x, y: linkDrag.y };
+      h += '<path class="wf-edge" stroke-dasharray="5 4" d="' + wfEdgePath(a, { x: linkDrag.x, y: linkDrag.y }) + '"/>';
+    }
+    edges.innerHTML = h;
+  }
+
+  function renderCanvas() {
+    const canvas = $('#wfCanvas'); if (!canvas) return;
+    const arr = wfSteps();
+    const world = $('#wfWorld'), sizer = $('#wfSizer'), nodesHost = $('#wfNodes'), edges = $('#wfEdges');
+    let maxX = 880, maxY = 440;
+    arr.forEach((s) => {
+      if (Number.isFinite(s.x)) maxX = Math.max(maxX, s.x + NODE_W + 70);
+      if (Number.isFinite(s.y)) maxY = Math.max(maxY, s.y + NODE_H + 70);
+    });
+    sizer.style.width = (maxX * wfScale) + 'px';
+    sizer.style.height = (maxY * wfScale) + 'px';
+    world.style.width = maxX + 'px';
+    world.style.height = maxY + 'px';
+    world.style.transform = 'scale(' + wfScale + ')';
+    edges.setAttribute('viewBox', '0 0 ' + maxX + ' ' + maxY);
+    edges.setAttribute('width', maxX);
+    edges.setAttribute('height', maxY);
+    drawEdges(arr);
+    const ar = isAr();
+    nodesHost.innerHTML = arr.map((s) => {
+      const x = Number.isFinite(s.x) ? s.x : 40, y = Number.isFinite(s.y) ? s.y : 40;
+      const typeLabel = (ar ? WF_TYPE_AR[s.type] : WF_TYPE_EN[s.type]) || s.type || '?';
+      const color = WF_TYPE_COLORS[s.type] || '#64748b';
+      const title = s.title || s.type || '';
+      const ports = ['<span class="wf-port in" data-port="in" data-node="' + s.id + '" title="' + esc(ar ? 'منفذ دخول' : 'input') + '"></span>'];
+      if (s.type === 'condition') {
+        ports.push('<span class="wf-port out true" data-port="out_true" data-node="' + s.id + '" title="✓ true"></span>');
+        ports.push('<span class="wf-port out false" data-port="out_false" data-node="' + s.id + '" title="✗ false"></span>');
+      } else {
+        ports.push('<span class="wf-port out" data-port="out" data-node="' + s.id + '" title="' + esc(ar ? 'منفذ خروج (اسحب للربط)' : 'output (drag to link)') + '"></span>');
+      }
+      const entryBadge = s.entry ? '<span class="wf-entry-badge" title="' + esc(ar ? 'نقطة الدخول' : 'entry') + '">▶</span>' : '';
+      const loopBadge = s.type === 'loop' ? '<span class="hint">×' + esc(String(s.times == null ? 1 : s.times)) + '</span>' : '';
+      return '<div class="wf-node' + (s.id === wfSelectedId ? ' selected' : '') + '" data-nodeid="' + s.id + '" tabindex="0" role="button" aria-label="' + esc(typeLabel) + ': ' + esc(title) + '" style="left:' + x + 'px;top:' + y + 'px;border-top:3px solid ' + color + '">'
+        + ports.join('')
+        + '<div class="wf-node-head"><span class="wf-node-type" style="color:' + color + '">' + esc(typeLabel) + '</span>' + entryBadge + '</div>'
+        + '<div class="wf-node-title">' + esc(title) + '</div>'
+        + '<div class="wf-node-meta">' + loopBadge + '<span class="mono hint">' + esc(s.id) + '</span></div>'
+        + '</div>';
+    }).join('') || '<p class="hint" style="position:absolute;left:16px;top:16px;margin:0">' + esc(ar ? 'لا عقد بعد — أضف عقداً من اللوحة أعلاه.' : 'No nodes yet — add nodes from the palette above.') + '</p>';
+    const zl = $('#wfZoomLabel'); if (zl) zl.textContent = Math.round(wfScale * 100) + '%';
+    renderNodeConfig();
+  }
+
+  function deleteWfNode(id) {
+    let arr = wfSteps();
+    const victim = wfById(arr, id); if (!victim) return;
+    arr = arr.filter((s) => s.id !== id);
+    for (const s of arr) {
+      if (s.next === id) { if (victim.next) s.next = victim.next; else delete s.next; }
+      if (s.next_true === id) delete s.next_true;
+      if (s.next_false === id) delete s.next_false;
+    }
+    if (wfSelectedId === id) wfSelectedId = null;
+    wfWriteSteps(arr);
+    renderCanvas();
+    toast(isAr() ? 'حُذفت العقدة' : 'Node deleted', 'ok');
+  }
+
+  function renderNodeConfig() {
+    const host = $('#wfNodeConfig'); if (!host) return;
+    const arr = wfSteps();
+    const s = wfById(arr, wfSelectedId);
+    const ar = isAr();
+    if (!s) { host.innerHTML = ''; return; }
+    const others = arr.filter((o) => o.id !== s.id);
+    const linkOpts = (cur) => '<option value="">' + esc(ar ? '— نهاية —' : '— end —') + '</option>' + others.map((o) => '<option value="' + esc(o.id) + '"' + (cur === o.id ? ' selected' : '') + '>' + esc(o.title || o.type || o.id) + ' (' + esc(o.id) + ')</option>').join('');
+    const chk = (s.check && typeof s.check === 'object') ? s.check : {};
+    const txt = (id, label, val) => '<label><span>' + esc(label) + '</span><input id="' + id + '" value="' + esc(val == null ? '' : String(val)) + '"></label>';
+    const area = (id, label, val, rows) => '<label><span>' + esc(label) + '</span><textarea id="' + id + '" rows="' + (rows || 3) + '">' + esc(val == null ? '' : String(val)) + '</textarea></label>';
+    let specific = '';
+    if (s.type === 'condition') {
+      specific = '<div class="grid cols-3">'
+        + txt('ncField', ar ? 'حقل البيانات' : 'Data field', chk.field || '')
+        + '<label><span>' + esc(ar ? 'المقارنة' : 'Operator') + '</span><select id="ncOp">' + ['eq', 'neq', 'gt', 'lt', 'gte', 'lte', 'contains', 'exists'].map((o) => '<option value="' + o + '"' + (chk.op === o ? ' selected' : '') + '>' + o + '</option>').join('') + '</select></label>'
+        + txt('ncVal', ar ? 'القيمة' : 'Value', chk.value === undefined ? '' : String(chk.value))
+        + '</div><p class="hint">' + esc(ar ? 'تُقرأ القيمة من بيانات مشغّل سير العمل (مثل حقل من حدث أو webhook).' : 'The value is read from the workflow trigger data (e.g. a field from the event/webhook).') + '</p>';
+    } else if (s.type === 'loop') {
+      specific = txt('ncTimes', ar ? 'عدد التكرارات (1-25)' : 'Iterations (1-25)', s.times == null ? 3 : s.times)
+        + area('ncLoopSteps', ar ? 'خطوات الحلقة الفرعية (JSON)' : 'Loop child steps (JSON)', JSON.stringify(s.steps || [], null, 1), 4);
+    } else if (s.type === 'delay') {
+      specific = txt('ncMs', ar ? 'التأخير بالمللي ثانية (الحد الأقصى 5000)' : 'Delay in ms (max 5000)', s.ms == null ? 1000 : s.ms);
+    } else if (s.type === 'create_task') {
+      specific = '<label><span>' + esc(ar ? 'الأولوية' : 'Priority') + '</span><select id="ncPrio">' + ['low', 'normal', 'high', 'urgent'].map((p) => '<option value="' + p + '"' + (s.priority === p ? ' selected' : '') + '>' + p + '</option>').join('') + '</select></label>'
+        + area('ncMsg', ar ? 'الوصف' : 'Description', s.message || '');
+    } else if (s.type === 'create_lead') {
+      specific = txt('ncSource', ar ? 'المصدر' : 'Source', s.source || '') + area('ncMsg', ar ? 'ملاحظات' : 'Notes', s.message || '');
+    } else if (s.type === 'delegate_agent') {
+      specific = txt('ncAgent', ar ? 'معرّف الموظف الرقمي' : 'Digital employee id', s.agent_id || '') + area('ncMsg', ar ? 'الرسالة' : 'Message', s.message || '', 4);
+    } else if (s.type === 'update_record') {
+      specific = '<div class="grid cols-2"><label><span>' + esc(ar ? 'الكيان' : 'Entity') + '</span><select id="ncEntity">' + ['leads', 'contacts', 'opportunities', 'tickets', 'tasks', 'companies'].map((e) => '<option value="' + e + '"' + (s.entity === e ? ' selected' : '') + '>' + e + '</option>').join('') + '</select></label>'
+        + txt('ncRecordId', ar ? 'معرّف السجل (فارغ = سجل المشغّل)' : 'Record id (empty = trigger record)', s.record_id || '') + '</div>'
+        + area('ncFields', ar ? 'الحقول المراد تحديثها (JSON)' : 'Fields to update (JSON)', JSON.stringify(s.fields || {}, null, 1), 3);
+    } else if (s.type === 'send_webhook') {
+      specific = txt('ncInteg', ar ? 'معرّف التكامل' : 'Integration id', s.integration_id || '')
+        + txt('ncTo', ar ? 'إلى' : 'To', s.to || '')
+        + area('ncText', ar ? 'النص' : 'Text', s.text || s.message || '');
+    } else if (s.type === 'call_api') {
+      specific = txt('ncUrl', ar ? 'الرابط' : 'URL', s.url || '')
+        + '<label><span>' + esc(ar ? 'الطريقة' : 'Method') + '</span><select id="ncMethod">' + ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map((m) => '<option value="' + m + '"' + (String(s.method || 'POST').toUpperCase() === m ? ' selected' : '') + '>' + m + '</option>').join('') + '</select></label>'
+        + area('ncBody', ar ? 'الجسم (JSON)' : 'Body (JSON)', s.body === undefined ? '' : JSON.stringify(s.body), 3);
+    } else if (s.type === 'action') {
+      specific = area('ncInput', ar ? 'المدخلات (JSON) — تُسجّل كنشاط فقط، لا تنفّذ عملية خارجية' : 'Input (JSON) — recorded as activity only, no external operation', JSON.stringify(s.input || {}, null, 1), 3);
+    } else if (s.type === 'notify' || s.type === 'request_approval') {
+      specific = area('ncMsg', ar ? 'الرسالة' : 'Message', s.message || '');
+    }
+    const linksHtml = s.type === 'condition'
+      ? '<div class="grid cols-2"><label><span>✓ ' + esc(ar ? 'إذا تحقق الشرط' : 'When true') + '</span><select id="ncNextTrue">' + linkOpts(s.next_true) + '</select></label><label><span>✗ ' + esc(ar ? 'إذا لم يتحقق' : 'When false') + '</span><select id="ncNextFalse">' + linkOpts(s.next_false) + '</select></label></div>'
+      : '<label><span>' + esc(ar ? 'العقدة التالية' : 'Next node') + '</span><select id="ncNext">' + linkOpts(s.next) + '</select></label>';
+    host.innerHTML = '<div class="card" style="margin-top:10px">'
+      + '<h4 style="margin:0 0 8px">' + esc(ar ? 'إعدادات العقدة' : 'Node settings') + ' — <span class="mono">' + esc(s.id) + '</span></h4>'
+      + '<label><span>' + esc(ar ? 'العنوان' : 'Title') + '</span><input id="ncTitle" value="' + esc(s.title || '') + '"></label>'
+      + specific
+      + linksHtml
+      + '<div class="tag-row" style="margin-top:8px"><button class="btn sm" id="ncDup" type="button">' + esc(ar ? 'تكرار العقدة' : 'Duplicate') + '</button><button class="btn sm danger" id="ncDel" type="button">' + esc(ar ? 'حذف العقدة' : 'Delete node') + '</button></div>'
+      + '<p class="hint">' + esc(ar ? 'اسحب من منفذ الخروج إلى منفذ الدخول لربط العقد، أو استخدم القوائم أعلاه. انقر على رابط قائم لحذفه. الأسهم بعد تحديد العقدة تحركها.' : 'Drag from an output port to an input port to link nodes, or use the menus above. Click a link to delete it. Arrow keys nudge the selected node.') + '</p>'
+      + '</div>';
+    const save = () => wfWriteSteps(arr);
+    const onEl = (id, fn) => { const el = document.getElementById(id); if (el) el.addEventListener('change', () => fn(el.value)); };
+    const onJson = (id, apply) => onEl(id, (v) => {
+      try { apply(JSON.parse(v || '[]')); save(); }
+      catch (e) { toast(ar ? 'JSON غير صالح' : 'Invalid JSON', 'err'); renderCanvas(); }
+    });
+    onEl('ncTitle', (v) => { s.title = v; save(); renderCanvas(); });
+    onEl('ncField', (v) => { s.check = { ...(s.check || {}), field: v }; save(); });
+    onEl('ncOp', (v) => { s.check = { ...(s.check || {}), op: v }; save(); });
+    onEl('ncVal', (v) => { s.check = { ...(s.check || {}), value: wfCoerceVal(v) }; save(); });
+    onEl('ncTimes', (v) => { s.times = Math.min(25, Math.max(1, parseInt(v, 10) || 1)); save(); renderCanvas(); });
+    onJson('ncLoopSteps', (v) => { if (!Array.isArray(v)) throw new Error('array'); s.steps = v; renderCanvas(); });
+    onEl('ncMs', (v) => { s.ms = Math.min(5000, Math.max(0, parseInt(v, 10) || 0)); save(); });
+    onEl('ncPrio', (v) => { s.priority = v; save(); });
+    onEl('ncMsg', (v) => { s.message = v; save(); });
+    onEl('ncSource', (v) => { s.source = v; save(); });
+    onEl('ncAgent', (v) => { s.agent_id = v; save(); });
+    onEl('ncEntity', (v) => { s.entity = v; save(); });
+    onEl('ncRecordId', (v) => { s.record_id = v || undefined; save(); });
+    onJson('ncFields', (v) => { s.fields = (v && typeof v === 'object' && !Array.isArray(v)) ? v : {}; });
+    onEl('ncInteg', (v) => { s.integration_id = v; save(); });
+    onEl('ncTo', (v) => { s.to = v; save(); });
+    onEl('ncText', (v) => { s.text = v; delete s.message; save(); });
+    onEl('ncUrl', (v) => { s.url = v; save(); });
+    onEl('ncMethod', (v) => { s.method = v; save(); });
+    onJson('ncBody', (v) => { s.body = v; });
+    onJson('ncInput', (v) => { s.input = v; });
+    onEl('ncNext', (v) => { if (v) s.next = v; else delete s.next; save(); renderCanvas(); });
+    onEl('ncNextTrue', (v) => { if (v) s.next_true = v; else delete s.next_true; save(); renderCanvas(); });
+    onEl('ncNextFalse', (v) => { if (v) s.next_false = v; else delete s.next_false; save(); renderCanvas(); });
+    const dup = $('#ncDup');
+    if (dup) dup.onclick = () => {
+      const a2 = wfSteps();
+      const src = wfById(a2, s.id); if (!src) return;
+      const copy = JSON.parse(JSON.stringify(src));
+      copy.id = wfNewId();
+      copy.x = (copy.x || 0) + 30; copy.y = (copy.y || 0) + 30;
+      delete copy.next; delete copy.next_true; delete copy.next_false; delete copy.entry;
+      a2.push(copy);
+      wfSelectedId = copy.id;
+      wfWriteSteps(a2);
+      renderCanvas();
+    };
+    const del = $('#ncDel');
+    if (del) del.onclick = () => deleteWfNode(s.id);
+  }
+
+  function wfValidateGraph(arr) {
+    const errs = [];
+    const byIdMap = new Map();
+    arr.forEach((s, i) => {
+      if (!s.id) errs.push('step ' + (i + 1) + ' (' + (s.type || '?') + ') missing id');
+      else if (byIdMap.has(s.id)) errs.push('duplicate id ' + s.id);
+      else byIdMap.set(s.id, s);
+    });
+    for (const s of arr) {
+      for (const l of wfLinks(s)) {
+        if (l.to === s.id) errs.push(s.id + ' links to itself');
+        else if (!byIdMap.has(l.to)) errs.push(s.id + ' links to unknown ' + l.to);
+      }
+      if (s.type === 'condition' && (!s.next_true || !s.next_false)) errs.push('condition ' + (s.id || '?') + ' must link both branches');
+      if (s.type === 'loop' && (!Array.isArray(s.steps) || !s.steps.length)) errs.push('loop ' + (s.id || '?') + ' has no child steps');
+    }
+    const state = new Map(); let cyc = null;
+    const dfs = (id, path) => {
+      if (cyc) return;
+      state.set(id, 1);
+      const st = byIdMap.get(id);
+      for (const l of st ? wfLinks(st) : []) {
+        if (!byIdMap.has(l.to)) continue;
+        const cst = state.get(l.to) || 0;
+        if (cst === 1) { cyc = [...path, id, l.to]; return; }
+        if (cst === 0) { dfs(l.to, [...path, id]); if (cyc) return; }
+      }
+      state.set(id, 2);
+    };
+    for (const id of byIdMap.keys()) { if (!(state.get(id) || 0)) dfs(id, []); if (cyc) break; }
+    if (cyc) errs.push('cycle detected: ' + cyc.join(' → ') + ' (use a loop step for repetition)');
+    const entry = arr.find((s) => s.entry) || arr[0];
+    if (entry && entry.id) {
+      const seen = new Set(); const stack = [entry.id];
+      while (stack.length) {
+        const id = stack.pop();
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const st = byIdMap.get(id);
+        if (st) for (const l of wfLinks(st)) if (byIdMap.has(l.to)) stack.push(l.to);
+      }
+      for (const s of arr) if (s.id && !seen.has(s.id)) errs.push('unreachable node ' + s.id);
+    }
+    return errs;
+  }
+
+  function loadWorkflowIntoBuilder(w) {
+    $('#wfName').value = w.name || '';
+    $('#wfDesc').value = w.description || '';
+    const tr = (w.trigger && typeof w.trigger === 'object') ? w.trigger : {};
+    $('#wfTriggerType').value = tr.type || 'manual';
+    $('#wfEvent').value = tr.event || (tr.everyMinutes ? String(tr.everyMinutes) : '') || tr.webhook_secret || '';
+    editingWorkflowId = w.id;
+    const btn = $('#wfCreate');
+    if (btn && !btn.dataset.origLabel) btn.dataset.origLabel = btn.innerHTML;
+    if (btn) btn.innerHTML = '💾 ' + esc(isAr() ? 'حفظ التغييرات' : 'Save changes');
+    wfSelectedId = null;
+    syncStepsArr(Array.isArray(w.steps) ? w.steps : []);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    toast(isAr() ? 'حُمّل سير العمل في المنشئ المرئي' : 'Workflow loaded into the visual builder', 'ok');
+  }
+
+  function setZoom(z) {
+    wfScale = Math.min(1.8, Math.max(0.35, Math.round(z * 100) / 100));
+    renderCanvas();
+  }
+
+  /* ---- canvas interactions ---- */
+  const wfCanvasEl = $('#wfCanvas');
+  function canvasPoint(e) {
+    const c = wfCanvasEl; const r = c.getBoundingClientRect();
+    return { x: (e.clientX - r.left + c.scrollLeft) / wfScale, y: (e.clientY - r.top + c.scrollTop) / wfScale };
+  }
+  if (wfCanvasEl) {
+    wfCanvasEl.addEventListener('pointerdown', (e) => {
+      const portEl = e.target.closest ? e.target.closest('[data-port]') : null;
+      const nodeEl = e.target.closest ? e.target.closest('[data-nodeid]') : null;
+      const p = canvasPoint(e);
+      if (portEl && portEl.dataset.port !== 'in') {
+        linkDrag = {
+          fromId: portEl.dataset.node,
+          kind: portEl.dataset.port === 'out_true' ? 'next_true' : portEl.dataset.port === 'out_false' ? 'next_false' : 'next',
+          x: p.x, y: p.y,
+        };
+        try { wfCanvasEl.setPointerCapture(e.pointerId); } catch (err) {}
         e.preventDefault();
-        const from = Number(e.dataTransfer.getData('text/plain'));
-        const to = Number(el.dataset.idx);
-        if (!Number.isFinite(from) || from === to) return;
-        const a = readStepsArr();
-        const [moved] = a.splice(from, 1);
-        a.splice(to, 0, moved);
-        syncStepsArr(a);
-      });
+        return;
+      }
+      if (nodeEl) {
+        const arr = wfSteps();
+        const s = wfById(arr, nodeEl.dataset.nodeid);
+        if (!s) return;
+        wfSelectedId = s.id;
+        dragNode = { id: s.id, dx: p.x - (s.x || 0), dy: p.y - (s.y || 0), x: s.x || 0, y: s.y || 0, moved: false };
+        try { wfCanvasEl.setPointerCapture(e.pointerId); } catch (err) {}
+        renderCanvas();
+        e.preventDefault();
+        return;
+      }
+      panDrag = { x: e.clientX, y: e.clientY, sl: wfCanvasEl.scrollLeft, st: wfCanvasEl.scrollTop, moved: false };
+      try { wfCanvasEl.setPointerCapture(e.pointerId); } catch (err) {}
+    });
+    wfCanvasEl.addEventListener('pointermove', (e) => {
+      if (linkDrag) {
+        const p = canvasPoint(e);
+        linkDrag.x = p.x; linkDrag.y = p.y;
+        drawEdges(wfSteps());
+        return;
+      }
+      if (dragNode) {
+        const p = canvasPoint(e);
+        const nx = Math.max(0, Math.round(p.x - dragNode.dx));
+        const ny = Math.max(0, Math.round(p.y - dragNode.dy));
+        dragNode.x = nx; dragNode.y = ny; dragNode.moved = true;
+        const el = wfCanvasEl.querySelector('[data-nodeid="' + dragNode.id + '"]');
+        if (el) { el.style.left = nx + 'px'; el.style.top = ny + 'px'; }
+        const a2 = wfSteps();
+        const ds = wfById(a2, dragNode.id);
+        if (ds) { ds.x = nx; ds.y = ny; }
+        drawEdges(a2);
+        return;
+      }
+      if (panDrag) {
+        const dx = e.clientX - panDrag.x, dy = e.clientY - panDrag.y;
+        if (Math.abs(dx) + Math.abs(dy) > 3) panDrag.moved = true;
+        wfCanvasEl.scrollLeft = panDrag.sl - dx;
+        wfCanvasEl.scrollTop = panDrag.st - dy;
+      }
+    });
+    wfCanvasEl.addEventListener('pointerup', (e) => {
+      if (linkDrag) {
+        const el = document.elementFromPoint(e.clientX, e.clientY);
+        const inPort = el && el.closest ? el.closest('[data-port="in"]') : null;
+        if (inPort) {
+          const toId = inPort.dataset.node;
+          if (toId !== linkDrag.fromId) {
+            const arr = wfSteps();
+            const src = wfById(arr, linkDrag.fromId);
+            if (src) { src[linkDrag.kind] = toId; wfWriteSteps(arr); }
+            toast(isAr() ? 'أُنشئ الرابط' : 'Link created', 'ok');
+          } else {
+            toast(isAr() ? 'لا يمكن ربط العقدة بنفسها' : 'A node cannot link to itself', 'err');
+          }
+        }
+        linkDrag = null;
+        renderCanvas();
+        return;
+      }
+      if (dragNode) {
+        if (dragNode.moved) {
+          const arr = wfSteps();
+          const s = wfById(arr, dragNode.id);
+          if (s) { s.x = dragNode.x; s.y = dragNode.y; wfWriteSteps(arr); }
+        }
+        dragNode = null;
+        renderCanvas();
+        return;
+      }
+      if (panDrag) {
+        if (!panDrag.moved) { wfSelectedId = null; renderCanvas(); }
+        panDrag = null;
+      }
+    });
+    wfCanvasEl.addEventListener('click', (e) => {
+      const hit = e.target.closest ? e.target.closest('.wf-edge-hit') : null;
+      if (!hit) return;
+      const arr = wfSteps();
+      const src = wfById(arr, hit.dataset.linkFrom);
+      if (src) {
+        delete src[hit.dataset.linkKind];
+        wfWriteSteps(arr);
+        renderCanvas();
+        toast(isAr() ? 'حُذف الرابط' : 'Link deleted', 'ok');
+      }
+    });
+    wfCanvasEl.addEventListener('wheel', (e) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        setZoom(wfScale * (e.deltaY < 0 ? 1.1 : 0.9));
+      }
+    }, { passive: false });
+    wfCanvasEl.addEventListener('keydown', (e) => {
+      if (!wfSelectedId) return;
+      const arr = wfSteps();
+      const s = wfById(arr, wfSelectedId);
+      if (!s) return;
+      const stepN = e.shiftKey ? 1 : 10;
+      let used = true;
+      if (e.key === 'ArrowLeft') s.x = Math.max(0, (s.x || 0) - stepN);
+      else if (e.key === 'ArrowRight') s.x = (s.x || 0) + stepN;
+      else if (e.key === 'ArrowUp') s.y = Math.max(0, (s.y || 0) - stepN);
+      else if (e.key === 'ArrowDown') s.y = (s.y || 0) + stepN;
+      else if (e.key === 'Delete') { deleteWfNode(wfSelectedId); return; }
+      else used = false;
+      if (used) { e.preventDefault(); wfWriteSteps(arr); renderCanvas(); }
     });
   }
-  renderStepList();
+
+  /* ---- toolbar ---- */
+  const zoIn = $('#wfZoomIn'), zoOut = $('#wfZoomOut'), zoFit = $('#wfZoomFit'), zoLayout = $('#wfAutoLayout'), zoValidate = $('#wfValidate');
+  if (zoIn) zoIn.onclick = () => setZoom(wfScale + 0.15);
+  if (zoOut) zoOut.onclick = () => setZoom(wfScale - 0.15);
+  if (zoFit) zoFit.onclick = () => {
+    const arr = wfSteps(); const c = wfCanvasEl; if (!c) return;
+    let maxX = 880, maxY = 440;
+    arr.forEach((s) => { maxX = Math.max(maxX, (s.x || 0) + NODE_W + 70); maxY = Math.max(maxY, (s.y || 0) + NODE_H + 70); });
+    wfScale = Math.min(1.2, Math.max(0.35, Math.min(c.clientWidth / maxX, c.clientHeight / maxY) || 1));
+    renderCanvas();
+    c.scrollLeft = 0; c.scrollTop = 0;
+  };
+  if (zoLayout) zoLayout.onclick = () => { const arr = wfAutoLayout(wfSteps()); wfWriteSteps(arr); renderCanvas(); toast(isAr() ? 'رُتّبت العقد تلقائياً' : 'Nodes auto-arranged', 'ok'); };
+  if (zoValidate) zoValidate.onclick = () => {
+    const errs = wfValidateGraph(wfSteps());
+    const host = $('#wfValidateResult');
+    if (errs.length) {
+      if (host) host.innerHTML = '<span style="color:#b91c1c;font-weight:600">' + esc(isAr() ? 'مشكلات في المخطط: ' : 'Graph issues: ') + esc(errs.join(' • ')) + '</span>';
+      toast(isAr() ? 'المخطط غير صالح بعد' : 'Graph not valid yet', 'err');
+    } else {
+      if (host) host.textContent = '';
+      toast(isAr() ? 'المخطط صالح ✓' : 'Graph is valid ✓', 'ok');
+    }
+  };
+
+  /* ---- palette add-node ---- */
+  $$('[data-node]', v).forEach((b) => b.onclick = () => {
+    const arr = wfMaterialize(wfSteps());
+    const node = JSON.parse(JSON.stringify(NODE_TEMPLATES[b.dataset.node]));
+    node.id = wfNewId();
+    let tail = null;
+    for (const s of arr) {
+      if (s.type !== 'condition' && !s.next) {
+        if (!tail || (s.x || 0) > (tail.x || 0)) tail = s;
+      }
+    }
+    if (tail) {
+      tail.next = node.id;
+      node.x = (tail.x || 0) + 260;
+      node.y = tail.y || 40;
+    } else {
+      const n = arr.length;
+      node.x = 40 + (n % 4) * 260;
+      node.y = 40 + Math.floor(n / 4) * 150;
+    }
+    if (!arr.length) node.entry = true;
+    arr.push(node);
+    wfSelectedId = node.id;
+    wfWriteSteps(arr);
+    renderCanvas();
+  });
+
+  /* ---- JSON textarea sync ---- */
   const wfStepsEl = $('#wfSteps');
-  if (wfStepsEl) wfStepsEl.addEventListener('change', renderStepList);
+  if (wfStepsEl) wfStepsEl.addEventListener('change', () => {
+    try {
+      const parsed = JSON.parse(wfStepsEl.value || '[]');
+      if (!Array.isArray(parsed)) throw new Error('not an array');
+      const steps = wfEnsureLayout(wfMaterialize(parsed));
+      wfWriteSteps(steps);
+    } catch (e) {
+      const je = $('#wfJsonError');
+      if (je) je.textContent = isAr() ? 'JSON غير صالح — لم يُطبّق على اللوحة.' : 'Invalid JSON — not applied to the canvas.';
+      return;
+    }
+    if (!wfById(wfSteps(), wfSelectedId)) wfSelectedId = null;
+    renderCanvas();
+  });
+
+  /* ---- create / save ---- */
+  const wfCreateBtn = $('#wfCreate');
+  if (wfCreateBtn && !wfCreateBtn.dataset.origLabel) wfCreateBtn.dataset.origLabel = wfCreateBtn.innerHTML;
   $('#wfCreate').onclick = async () => {
     const name = $('#wfName').value.trim();
     if (!name) return toast(isAr() ? 'أدخل اسم سير العمل' : 'Enter a workflow name', 'err');
-    let steps; try { steps = JSON.parse($('#wfSteps').value || '[]'); } catch (e) { return toast(isAr() ? 'خطوات JSON غير صالحة' : 'Invalid steps JSON', 'err'); }
+    let steps;
+    try { steps = JSON.parse($('#wfSteps').value || '[]'); } catch (e) { return toast(isAr() ? 'خطوات JSON غير صالحة' : 'Invalid steps JSON', 'err'); }
+    if (!Array.isArray(steps)) return toast(isAr() ? 'الخطوات يجب أن تكون مصفوفة' : 'Steps must be an array', 'err');
+    const errs = wfValidateGraph(steps);
+    if (errs.length) {
+      const host = $('#wfValidateResult');
+      if (host) host.innerHTML = '<span style="color:#b91c1c;font-weight:600">' + esc(isAr() ? 'مشكلات في المخطط: ' : 'Graph issues: ') + esc(errs.join(' • ')) + '</span>';
+      return toast(isAr() ? 'المخطط غير صالح — صلح المشكلات أولاً' : 'Invalid graph — fix the issues first', 'err');
+    }
     const tt = $('#wfTriggerType').value;
     const ev = $('#wfEvent').value.trim();
     const trigger = tt === 'schedule' ? { type: 'schedule', everyMinutes: Math.max(parseInt(ev, 10) || 60, 1) } : tt === 'manual' ? { type: 'manual' } : tt === 'webhook' ? { type: 'webhook', webhook_secret: ev || 'change-me' } : { type: 'event', event: ev || 'lead.created' };
+    const body = { name, description: $('#wfDesc').value, trigger, steps, status: 'active' };
     try {
-      await api('/api/automation/workflows', { method: 'POST', body: { name, description: $('#wfDesc').value, trigger, steps, status: 'active' } });
-      toast(t('saved'), 'ok'); render();
+      if (editingWorkflowId) {
+        await api('/api/automation/workflows/' + editingWorkflowId, { method: 'PATCH', body });
+        toast(t('saved'), 'ok');
+        editingWorkflowId = null;
+        const btn = $('#wfCreate');
+        if (btn && btn.dataset.origLabel) btn.innerHTML = btn.dataset.origLabel;
+      } else {
+        await api('/api/automation/workflows', { method: 'POST', body });
+        toast(t('saved'), 'ok');
+      }
+      render();
     } catch (e) { toast(e.message, 'err'); }
   };
+  $$('[data-wfedit]', v).forEach((b) => b.onclick = async () => {
+    try {
+      const d = await api('/api/automation/workflows/' + b.dataset.wfedit);
+      loadWorkflowIntoBuilder(d.workflow);
+    } catch (e) { toast(e.message, 'err'); }
+  });
+
+  renderCanvas();
+
   $$('[data-wfrun]', v).forEach((b) => b.onclick = async () => {
     try {
       const r = await api(`/api/automation/workflows/${b.dataset.wfrun}/run`, { method: 'POST', body: { trigger_data: { event: 'manual.run', customer: 'workflow-ui' } } });
@@ -1230,8 +1848,9 @@ async function viewAutomation(v) {
   });
   $$('[data-wfview]', v).forEach((b) => b.onclick = async () => {
     const d = await api(`/api/automation/workflows/${b.dataset.wfview}`);
-    openModal(`<h3>${esc(d.workflow.name)}</h3><pre class="log">${esc(JSON.stringify(d.workflow, null, 2))}</pre><div class="modal-foot"><button class="btn" id="mClose">${esc(t('close'))}</button></div>`);
+    openModal(`<h3>${esc(d.workflow.name)}</h3><pre class="log">${esc(JSON.stringify(d.workflow, null, 2))}</pre><div class="modal-foot"><button class="btn primary" id="wfEditFromView" type="button">${esc(isAr() ? 'تحرير في المنشئ المرئي' : 'Edit in visual builder')}</button><button class="btn" id="mClose">${esc(t('close'))}</button></div>`);
     $('#mClose').onclick = closeModal;
+    $('#wfEditFromView').onclick = () => { closeModal(); loadWorkflowIntoBuilder(d.workflow); };
   });
   $$('[data-wfdel]', v).forEach((b) => b.onclick = async () => {
     if (!confirm(t('confirmDelete'))) return;
