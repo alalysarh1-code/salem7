@@ -55,7 +55,7 @@ function computeStatus(type: string, cfg: Record<string, unknown>, credentials: 
 }
 
 connectRouter.get('/integrations', requireUser, requireOrg, asyncHandler(async (req, res) => {
-  json(res, 200, { items: listIntegrations(req.org!.id).map((i) => presentIntegration(i as unknown as Record<string, unknown>)) });
+  json(res, 200, { items: (await listIntegrations(req.org!.id)).map((i) => presentIntegration(i as unknown as Record<string, unknown>)) });
 }));
 
 const intSchema = z.object({
@@ -69,18 +69,18 @@ connectRouter.post('/integrations', ...write, asyncHandler(async (req, res) => {
   if (!parsed.success) throw badRequest('type and name are required', parsed.error.issues);
   const cfg = parsed.data.config ?? {};
   // Plan enforcement: channel-count limit from the org subscription.
-  const { limits } = getOrgPlanLimits(req.org!.id);
+  const { limits } = await getOrgPlanLimits(req.org!.id);
   const channelCap = typeof limits.channels === 'number' ? limits.channels : -1;
-  if (channelCap > 0 && listIntegrations(req.org!.id).length >= channelCap) {
+  if (channelCap > 0 && (await listIntegrations(req.org!.id)).length >= channelCap) {
     throw forbidden(`Plan limit reached: your subscription allows at most ${channelCap} connected channels. Upgrade from Billing to connect more.`);
   }
-  const created = createIntegration(req.org!.id, {
+  const created = await createIntegration(req.org!.id, {
     type: parsed.data.type, name: parsed.data.name,
     status: computeStatus(parsed.data.type, cfg, parsed.data.credentials ?? {}),
     config: cfg, credentials: parsed.data.credentials ?? {},
   });
-  recordAudit({ orgId: req.org!.id, userId: req.user!.id, action: 'integration.created', entity: 'integration', entityId: created.id, meta: { type: parsed.data.type } });
-  json(res, 201, { integration: presentIntegration(created as unknown as Record<string, unknown>) });
+  await recordAudit({ orgId: req.org!.id, userId: req.user!.id, action: 'integration.created', entity: 'integration', entityId: created.id, meta: { type: parsed.data.type } });
+  json(res, 201, { integration: await presentIntegration(created as unknown as Record<string, unknown>) });
 }));
 
 const patchSchema = z.object({
@@ -92,7 +92,7 @@ const patchSchema = z.object({
 connectRouter.patch('/integrations/:id', ...write, asyncHandler(async (req, res) => {
   const parsed = patchSchema.safeParse(req.body);
   if (!parsed.success) throw badRequest('Invalid integration update');
-  const existing = getIntegration(req.org!.id, req.params.id);
+  const existing = await getIntegration(req.org!.id, req.params.id);
   if (!existing) throw notFound('Integration not found');
   const patch: Record<string, unknown> = {};
   if (parsed.data.name !== undefined) patch.name = parsed.data.name;
@@ -110,17 +110,17 @@ connectRouter.patch('/integrations/:id', ...write, asyncHandler(async (req, res)
   }
   const cfg = parsed.data.config ?? jsonGet<Record<string, unknown>>(existing.config, {});
   patch.status = parsed.data.status ?? computeStatus(existing.type, cfg, creds);
-  const updated = updateIntegration(req.org!.id, req.params.id, patch as never);
-  json(res, 200, { integration: presentIntegration(updated as unknown as Record<string, unknown>) });
+  const updated = await updateIntegration(req.org!.id, req.params.id, patch as never);
+  json(res, 200, { integration: await presentIntegration(updated as unknown as Record<string, unknown>) });
 }));
 
 connectRouter.delete('/integrations/:id', ...write, asyncHandler(async (req, res) => {
-  if (!deleteIntegration(req.org!.id, req.params.id)) throw notFound('Integration not found');
+  if (!await deleteIntegration(req.org!.id, req.params.id)) throw notFound('Integration not found');
   json(res, 200, { ok: true });
 }));
 
 connectRouter.get('/webhooks', requireUser, requireOrg, asyncHandler(async (req, res) => {
-  json(res, 200, { items: listWebhookEvents(req.org!.id, 50) });
+  json(res, 200, { items: await listWebhookEvents(req.org!.id, 50) });
 }));
 
 /**
@@ -137,7 +137,7 @@ const msgSchema = z.object({
 connectRouter.post('/test-message', requireUser, requireOrg, asyncHandler(async (req, res) => {
   const parsed = msgSchema.safeParse(req.body);
   if (!parsed.success) throw badRequest('agent_id, customer_identifier and text are required', parsed.error.issues);
-  const agent = getInstalledAgent(req.org!.id, parsed.data.agent_id);
+  const agent = await getInstalledAgent(req.org!.id, parsed.data.agent_id);
   if (!agent) throw notFound('Digital employee not found in this workspace');
   const channel = parsed.data.channel || 'test';
   const result = await runAgentMessage({
@@ -148,7 +148,7 @@ connectRouter.post('/test-message', requireUser, requireOrg, asyncHandler(async 
   });
   let delivery: unknown = null;
   if (result.ok && result.reply) {
-    const integration = parsed.data.integration_id ? getIntegration(req.org!.id, parsed.data.integration_id) : undefined;
+    const integration = parsed.data.integration_id ? await getIntegration(req.org!.id, parsed.data.integration_id) : undefined;
     const adapter = getAdapter(integration?.type || channel);
     delivery = await adapter.send(integration as never, parsed.data.customer_identifier, result.reply);
   }
@@ -179,22 +179,22 @@ whatsappWebhookRouter.post('/whatsapp', asyncHandler(async (req, res) => {
   res.status(200).json({ received: true, messages: messages.length });
   for (const msg of messages) {
     try {
-      const integration = msg.phoneNumberId ? findWhatsAppIntegrationByPhoneId(msg.phoneNumberId) : undefined;
+      const integration = msg.phoneNumberId ? await findWhatsAppIntegrationByPhoneId(msg.phoneNumberId) : undefined;
       const target = integration;
       if (!target) {
-        recordWebhookEvent(null, null, 'whatsapp.inbound', { from: msg.from, phone_number_id: msg.phoneNumberId }, 'unrouted');
+        await recordWebhookEvent(null, null, 'whatsapp.inbound', { from: msg.from, phone_number_id: msg.phoneNumberId }, 'unrouted');
         logger.warn('whatsapp inbound without matching integration', { phoneNumberId: msg.phoneNumberId });
         continue;
       }
       const cfg = jsonGet<Record<string, unknown>>(target.config, {});
       let agentId = cfg.agent_id ? String(cfg.agent_id) : '';
       if (!agentId) {
-        const agents = listInstalledAgents(target.org_id).filter((a) => a.status === 'activated');
+        const agents = (await listInstalledAgents(target.org_id)).filter((a) => a.status === 'activated');
         agentId = agents[0]?.id || '';
       }
-      recordWebhookEvent(target.org_id, target.id, 'whatsapp.inbound', { from: msg.from, message_id: msg.messageId }, 'processing');
+      await recordWebhookEvent(target.org_id, target.id, 'whatsapp.inbound', { from: msg.from, message_id: msg.messageId }, 'processing');
       if (!agentId) {
-        recordWebhookEvent(target.org_id, target.id, 'whatsapp.inbound', { from: msg.from }, 'no_agent_assigned');
+        await recordWebhookEvent(target.org_id, target.id, 'whatsapp.inbound', { from: msg.from }, 'no_agent_assigned');
         continue;
       }
       const result = await runAgentMessage({
@@ -202,7 +202,7 @@ whatsappWebhookRouter.post('/whatsapp', asyncHandler(async (req, res) => {
         channel: 'whatsapp', text: msg.text, locale: 'en',
       });
       if (result.ok && result.reply) {
-        const delivery = await getAdapter('whatsapp').send(target, msg.from, result.reply);
+        const delivery = await (await getAdapter('whatsapp')).send(target, msg.from, result.reply);
         logger.info('whatsapp reply attempted', { orgId: target.org_id, delivery: delivery.status });
       }
     } catch (e) {
@@ -236,7 +236,7 @@ connectRouter.get('/setup-guide/whatsapp', requireUser, requireOrg, asyncHandler
  * X-Telegram-Bot-Api-Secret-Token header. Set the webhook URL in Telegram
  * via: https://api.telegram.org/bot<TOKEN>/setWebhook?url=<PUBLIC>/api/webhooks/telegram/<id>&secret_token=<secret> */
 whatsappWebhookRouter.post('/telegram/:integrationId', asyncHandler(async (req, res) => {
-  const integration = getIntegrationById(req.params.integrationId);
+  const integration = await getIntegrationById(req.params.integrationId);
   if (!integration || integration.type !== 'telegram') {
     res.status(404).json({ error: { code: 'not_found', message: 'Telegram integration not found' } });
     return;
@@ -254,17 +254,17 @@ whatsappWebhookRouter.post('/telegram/:integrationId', asyncHandler(async (req, 
     return;
   }
   const messages = parseTelegramUpdate(req.body as unknown);
-  recordWebhookEvent(integration.org_id, integration.id, 'telegram.inbound', { count: messages.length }, 'processing');
+  await recordWebhookEvent(integration.org_id, integration.id, 'telegram.inbound', { count: messages.length }, 'processing');
   let processed = 0;
   for (const msg of messages) {
     if (!msg.chatId || !msg.text) continue;
     let agentId = typeof cfg.agent_id === 'string' ? cfg.agent_id : '';
     if (!agentId) {
-      const agents = listInstalledAgents(integration.org_id).filter((a) => a.status === 'activated');
+      const agents = (await listInstalledAgents(integration.org_id)).filter((a) => a.status === 'activated');
       agentId = agents[0]?.id || '';
     }
     if (!agentId) {
-      recordWebhookEvent(integration.org_id, integration.id, 'telegram.inbound', { chat: msg.chatId }, 'no_agent_assigned');
+      await recordWebhookEvent(integration.org_id, integration.id, 'telegram.inbound', { chat: msg.chatId }, 'no_agent_assigned');
       continue;
     }
     const locale = /[\u0600-\u06FF]/.test(msg.text) ? 'ar' : 'en';
@@ -273,7 +273,7 @@ whatsappWebhookRouter.post('/telegram/:integrationId', asyncHandler(async (req, 
       channel: 'telegram', text: msg.text, locale: locale as 'ar' | 'en',
     });
     if (result.ok && result.reply) {
-      const delivery = await getAdapter('telegram').send(integration, msg.chatId, result.reply);
+      const delivery = await (await getAdapter('telegram')).send(integration, msg.chatId, result.reply);
       logger.info('telegram reply attempted', { orgId: integration.org_id, delivery: delivery.status });
     }
     processed++;
@@ -288,7 +288,7 @@ whatsappWebhookRouter.post('/telegram/:integrationId', asyncHandler(async (req, 
  * Handles url_verification challenges and message/app_mention events,
  * routed to the integration's assigned (or first activated) employee. */
 whatsappWebhookRouter.post('/slack/:integrationId', asyncHandler(async (req, res) => {
-  const integration = getIntegrationById(req.params.integrationId);
+  const integration = await getIntegrationById(req.params.integrationId);
   if (!integration || integration.type !== 'slack') {
     res.status(404).json({ error: { code: 'not_found', message: 'Slack integration not found' } });
     return;
@@ -311,18 +311,18 @@ whatsappWebhookRouter.post('/slack/:integrationId', asyncHandler(async (req, res
     return;
   }
   const msg = parseSlackEvent(payload);
-  recordWebhookEvent(integration.org_id, integration.id, 'slack.inbound', { parsed: !!msg }, 'processing');
+  await recordWebhookEvent(integration.org_id, integration.id, 'slack.inbound', { parsed: !!msg }, 'processing');
   if (!msg) {
     json(res, 200, { ok: true, processed: 0 });
     return;
   }
   let agentId = typeof cfg.agent_id === 'string' ? cfg.agent_id : '';
   if (!agentId) {
-    const agents = listInstalledAgents(integration.org_id).filter((a) => a.status === 'activated');
+    const agents = (await listInstalledAgents(integration.org_id)).filter((a) => a.status === 'activated');
     agentId = agents[0]?.id || '';
   }
   if (!agentId) {
-    recordWebhookEvent(integration.org_id, integration.id, 'slack.inbound', { channel: msg.channel }, 'no_agent_assigned');
+    await recordWebhookEvent(integration.org_id, integration.id, 'slack.inbound', { channel: msg.channel }, 'no_agent_assigned');
     json(res, 200, { ok: true, processed: 0 });
     return;
   }
@@ -333,7 +333,7 @@ whatsappWebhookRouter.post('/slack/:integrationId', asyncHandler(async (req, res
     channel: 'slack', text: msg.text, locale: locale as 'ar' | 'en',
   });
   if (result.ok && result.reply) {
-    const delivery = await getAdapter('slack').send(integration, msg.channel, result.reply);
+    const delivery = await (await getAdapter('slack')).send(integration, msg.channel, result.reply);
     logger.info('slack reply attempted', { orgId: integration.org_id, delivery: delivery.status });
   }
   json(res, 200, { ok: true, processed: 1 });
@@ -365,21 +365,21 @@ function registerMetaWebhook(kind: 'facebook' | 'instagram') {
     res.status(200).json({ received: true, messages: messages.length });
     for (const msg of messages) {
       try {
-        const target = msg.pageId ? findIntegrationByPageId(msg.pageId) : undefined;
+        const target = msg.pageId ? await findIntegrationByPageId(msg.pageId) : undefined;
         if (!target) {
-          recordWebhookEvent(null, null, `${kind}.inbound`, { from: msg.from, page_id: msg.pageId }, 'unrouted');
+          await recordWebhookEvent(null, null, `${kind}.inbound`, { from: msg.from, page_id: msg.pageId }, 'unrouted');
           logger.warn(`${kind} inbound without matching integration`, { pageId: msg.pageId });
           continue;
         }
         const cfg = jsonGet<Record<string, unknown>>(target.config, {});
         let agentId = cfg.agent_id ? String(cfg.agent_id) : '';
         if (!agentId) {
-          const agents = listInstalledAgents(target.org_id).filter((a) => a.status === 'activated');
+          const agents = (await listInstalledAgents(target.org_id)).filter((a) => a.status === 'activated');
           agentId = agents[0]?.id || '';
         }
-        recordWebhookEvent(target.org_id, target.id, `${kind}.inbound`, { from: msg.from, message_id: msg.messageId }, 'processing');
+        await recordWebhookEvent(target.org_id, target.id, `${kind}.inbound`, { from: msg.from, message_id: msg.messageId }, 'processing');
         if (!agentId) {
-          recordWebhookEvent(target.org_id, target.id, `${kind}.inbound`, { from: msg.from }, 'no_agent_assigned');
+          await recordWebhookEvent(target.org_id, target.id, `${kind}.inbound`, { from: msg.from }, 'no_agent_assigned');
           continue;
         }
         const locale = /[\u0600-\u06FF]/.test(msg.text) ? 'ar' : 'en';
@@ -388,7 +388,7 @@ function registerMetaWebhook(kind: 'facebook' | 'instagram') {
           channel: kind, text: msg.text, locale: locale as 'ar' | 'en',
         });
         if (result.ok && result.reply) {
-          const delivery = await getAdapter(kind).send(target, msg.from, result.reply);
+          const delivery = await (await getAdapter(kind)).send(target, msg.from, result.reply);
           logger.info(`${kind} reply attempted`, { orgId: target.org_id, delivery: delivery.status });
         }
       } catch (e) {

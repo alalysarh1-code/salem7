@@ -37,13 +37,13 @@ function issueSession(req: AppRequest, res: import('express').Response, user: { 
   void req;
 }
 
-function bootstrapOrgForUser(userId: string, orgName: string, locale?: string) {
-  const org = createOrg({ name: orgName, locale: isLocale(locale) ? locale : 'en' });
-  addMember(org.id, userId, 'owner');
-  const starter = getPlanBySlug('starter');
+async function bootstrapOrgForUser(userId: string, orgName: string, locale?: string) {
+  const org = await createOrg({ name: orgName, locale: isLocale(locale) ? locale : 'en' });
+  await addMember(org.id, userId, 'owner');
+  const starter = await getPlanBySlug('starter');
   if (starter) {
-    upsertSubscription(org.id, starter.id, 'trialing');
-    recordBillingEvent(org.id, 'subscription_trial_started', 0, starter.currency, { plan: starter.slug });
+    await upsertSubscription(org.id, starter.id, 'trialing');
+    await recordBillingEvent(org.id, 'subscription_trial_started', 0, starter.currency, { plan: starter.slug });
   }
   return org;
 }
@@ -63,11 +63,11 @@ authRouter.post('/register', asyncHandler(async (req, res) => {
   const parsed = registerSchema.safeParse(req.body);
   if (!parsed.success) throw badRequest('Invalid registration data', parsed.error.issues);
   const { name, email, password, orgName, locale } = parsed.data;
-  if (getUserByEmail(email)) throw conflict('An account with this email already exists. Try signing in.');
+  if (await getUserByEmail(email)) throw conflict('An account with this email already exists. Try signing in.');
   const user = await createUser({ email, password, name, locale });
-  let org: ReturnType<typeof bootstrapOrgForUser> | undefined;
+  let org: Awaited<ReturnType<typeof bootstrapOrgForUser>> | undefined;
   if (orgName) {
-    org = bootstrapOrgForUser(user.id, orgName, locale);
+    org = await bootstrapOrgForUser(user.id, orgName, locale);
     setCookie(res, ORG_COOKIE, org.id, cookieOpts);
   }
   issueSession(req, res, user);
@@ -81,22 +81,22 @@ authRouter.post('/login', asyncHandler(async (req, res) => {
   if (!parsed.success) throw badRequest('Invalid login data', parsed.error.issues);
   const ip = clientIp(req);
   const email = parsed.data.email.toLowerCase();
-  const lock = getLoginLock(email, ip);
+  const lock = await getLoginLock(email, ip);
   if (lock.locked) {
     recordSecurityEvent({ type: 'login_blocked_locked', severity: 'warn', detail: { email, ip } });
     throw accountLocked('Too many failed sign-in attempts. This account is temporarily locked from this network; try again later.');
   }
-  const user = getUserByEmail(email);
+  const user = await getUserByEmail(email);
   const ok = user ? await checkPassword(user, parsed.data.password) : false;
   if (!user || !ok) {
-    const after = recordFailedLogin(email, ip);
+    const after = await recordFailedLogin(email, ip);
     recordSecurityEvent({ type: 'login_failed', severity: after.lockedUntil ? 'high' : 'warn', detail: { email, ip, failures: after.failures } });
     if (after.lockedUntil) throw accountLocked('Too many failed sign-in attempts. This account is now temporarily locked from this network.');
     throw unauthorized('Invalid email or password.');
   }
-  resetLoginAttempts(email, ip);
+  await resetLoginAttempts(email, ip);
   issueSession(req, res, user);
-  const orgs = listUserOrgs(user.id);
+  const orgs = await listUserOrgs(user.id);
   if (orgs.length) setCookie(res, ORG_COOKIE, orgs[0].id, cookieOpts);
   json(res, 200, { user: publicUser(user), org: orgs[0] ?? null, orgs });
 }));
@@ -109,7 +109,7 @@ authRouter.post('/logout', asyncHandler(async (_req, res) => {
 
 authRouter.get('/me', requireUser, asyncHandler(async (req, res) => {
   const u = req.user!;
-  const orgs = listUserOrgs(u.id);
+  const orgs = await listUserOrgs(u.id);
   json(res, 200, {
     user: publicUser(u),
     org: req.org ?? null,
@@ -123,7 +123,7 @@ const localeSchema = z.object({ locale: z.enum(['en', 'ar']) });
 authRouter.post('/locale', requireUser, asyncHandler(async (req, res) => {
   const parsed = localeSchema.safeParse(req.body);
   if (!parsed.success) throw badRequest('Invalid locale');
-  setLocale(req.user!.id, parsed.data.locale);
+  await setLocale(req.user!.id, parsed.data.locale);
   setCookie(res, LOCALE_COOKIE, parsed.data.locale, cookieOpts);
   json(res, 200, { ok: true, locale: parsed.data.locale });
 }));
@@ -146,7 +146,7 @@ authRouter.post('/change-password', requireUser, asyncHandler(async (req, res) =
 }));
 
 authRouter.post('/revoke-sessions', requireUser, asyncHandler(async (req, res) => {
-  revokeAllSessions(req.user!.id);
+  await revokeAllSessions(req.user!.id);
   recordSecurityEvent({ orgId: req.org?.id ?? null, type: 'sessions_revoked', severity: 'warn', detail: { userId: req.user!.id } });
   clearCookie(res, SESSION_COOKIE);
   clearCookie(res, ORG_COOKIE);
@@ -166,12 +166,12 @@ authRouter.post('/forgot-password', asyncHandler(async (req, res) => {
   const generic = { ok: true, message: 'If an account exists for this email address, a password reset link has been sent.' };
   if (!parsed.success) { json(res, 200, generic); return; }
   const email = parsed.data.email.toLowerCase();
-  const user = getUserByEmail(email);
+  const user = await getUserByEmail(email);
   if (!user) { json(res, 200, generic); return; }
   const token = crypto.randomBytes(32).toString('base64url');
   const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
   const expiresAt = Date.now() + Math.max(config.passwordResetExpiryHours, 1) * 60 * 60 * 1000;
-  createPasswordReset(user.id, email, tokenHash, expiresAt);
+  await createPasswordReset(user.id, email, tokenHash, expiresAt);
   const link = `${config.publicBaseUrl.replace(/\/$/, '')}/#reset=${token}`;
   const delivery = await sendEmailMessage({
     to: email,
@@ -205,16 +205,16 @@ authRouter.post('/reset-password', asyncHandler(async (req, res) => {
   const parsed = resetPwSchema.safeParse(req.body);
   if (!parsed.success) throw badRequest('Invalid reset data. The new password needs 10+ characters including a digit.');
   const tokenHash = crypto.createHash('sha256').update(parsed.data.token).digest('hex');
-  const row = getPasswordResetByHash(tokenHash);
+  const row = await getPasswordResetByHash(tokenHash);
   if (!row || row.used_at || row.expires_at < Date.now()) {
     throw badRequest('This reset link is invalid or has expired. Request a new one from the sign-in screen.');
   }
-  const user = getUserById(row.user_id);
+  const user = await getUserById(row.user_id);
   if (!user) throw badRequest('This reset link is invalid or has expired. Request a new one from the sign-in screen.');
   await setPasswordAndRevokeSessions(user.id, parsed.data.new_password);
-  markPasswordResetUsed(row.id);
-  invalidatePasswordResets(user.id);
-  resetLoginAttempts(user.email, clientIp(req));
+  await markPasswordResetUsed(row.id);
+  await invalidatePasswordResets(user.id);
+  await resetLoginAttempts(user.email, clientIp(req));
   recordSecurityEvent({ orgId: req.org?.id ?? null, type: 'password_reset_completed', severity: 'warn', detail: { email: user.email } });
   json(res, 200, { ok: true, message: 'Your password has been updated and all previous sessions were revoked. Please sign in with your new password.' });
 }));

@@ -25,28 +25,28 @@ function presentTemplate(t: Record<string, unknown>) {
 
 storeRouter.get('/templates', asyncHandler(async (req, res) => {
   const q = req.query as Record<string, string>;
-  const items = listTemplates({
+  const items = (await listTemplates({
     category: q.category || undefined,
     sector: q.sector || undefined,
     search: q.search || undefined,
     status: 'published',
-  }).map((t) => presentTemplate(t as unknown as Record<string, unknown>));
+  })).map((t) => presentTemplate(t as unknown as Record<string, unknown>));
   json(res, 200, { items, total: items.length });
 }));
 
 storeRouter.get('/templates/:slug', asyncHandler(async (req, res) => {
-  const t = getTemplateBySlug(req.params.slug);
+  const t = await getTemplateBySlug(req.params.slug);
   if (!t || t.status !== 'published') throw notFound('Employee template not found');
-  json(res, 200, { template: presentTemplate(t as unknown as Record<string, unknown>), reviews: listReviews(t.id) });
+  json(res, 200, { template: presentTemplate(t as unknown as Record<string, unknown>), reviews: await listReviews(t.id) });
 }));
 
 const reviewSchema = z.object({ rating: z.number().int().min(1).max(5), title: z.string().max(160).optional(), comment: z.string().max(1000).optional() });
 storeRouter.post('/templates/:slug/reviews', requireUser, requireOrg, asyncHandler(async (req, res) => {
-  const t = getTemplateBySlug(req.params.slug);
+  const t = await getTemplateBySlug(req.params.slug);
   if (!t) throw notFound('Employee template not found');
   const parsed = reviewSchema.safeParse(req.body);
   if (!parsed.success) throw badRequest('A rating between 1 and 5 is required');
-  addReview(t.id, req.user!.id, req.org!.id, parsed.data.rating, parsed.data.title ?? '', parsed.data.comment ?? '');
+  await addReview(t.id, req.user!.id, req.org!.id, parsed.data.rating, parsed.data.title ?? '', parsed.data.comment ?? '');
   json(res, 201, { ok: true });
 }));
 
@@ -58,17 +58,17 @@ const installSchema = z.object({
   crm_connected: z.union([z.literal(0), z.literal(1), z.boolean()]).optional(),
 });
 storeRouter.post('/templates/:slug/install', requireUser, requireOrg, requireCap('manage_agents'), asyncHandler(async (req, res) => {
-  const t = getTemplateBySlug(req.params.slug);
+  const t = await getTemplateBySlug(req.params.slug);
   if (!t || t.status !== 'published') throw notFound('Employee template not found');
   const parsed = installSchema.safeParse(req.body ?? {});
   const body = parsed.success ? parsed.data : {};
   // Plan enforcement: employee-count limit from the org subscription.
-  const { limits } = getOrgPlanLimits(req.org!.id);
+  const { limits } = await getOrgPlanLimits(req.org!.id);
   const employeeCap = typeof limits.employees === 'number' ? limits.employees : -1;
-  if (employeeCap > 0 && listInstalledAgents(req.org!.id).length >= employeeCap) {
+  if (employeeCap > 0 && (await listInstalledAgents(req.org!.id)).length >= employeeCap) {
     throw forbidden(`Plan limit reached: your subscription allows at most ${employeeCap} digital employees. Upgrade from Billing to install more.`);
   }
-  const agent = createInstalledAgent(req.org!.id, {
+  const agent = await createInstalledAgent(req.org!.id, {
     template_id: t.id,
     kind: body.kind ?? 'digital_employee',
     crm_connected: body.crm_connected === undefined ? 1 : (body.crm_connected === true || body.crm_connected === 1 ? 1 : 0),
@@ -83,15 +83,15 @@ storeRouter.post('/templates/:slug/install', requireUser, requireOrg, requireCap
     created_by: req.user!.id,
   });
   const planName = body.plan || 'starter';
-  createAgentSubscription(req.org!.id, agent.id, planName, Date.now() + 30 * 24 * 60 * 60 * 1000);
+  await createAgentSubscription(req.org!.id, agent.id, planName, Date.now() + 30 * 24 * 60 * 60 * 1000);
   const pricing = jsonGet<Array<{ plan: string; price_monthly: number; currency: string }>>(t.pricing, []);
   const tier = pricing.find((p) => p.plan === planName) || pricing[0];
   if (tier) {
-    createInvoice(req.org!.id, `EMP-${Date.now().toString(36).toUpperCase()}`, tier.price_monthly, tier.currency || 'USD',
+    await createInvoice(req.org!.id, `EMP-${Date.now().toString(36).toUpperCase()}`, tier.price_monthly, tier.currency || 'USD',
       [{ type: 'agent_subscription', agent_id: agent.id, template: t.slug, plan: tier.plan }], 'draft');
-    recordBillingEvent(req.org!.id, 'agent_subscription_created', tier.price_monthly, tier.currency || 'USD', { agentId: agent.id, plan: tier.plan });
+    await recordBillingEvent(req.org!.id, 'agent_subscription_created', tier.price_monthly, tier.currency || 'USD', { agentId: agent.id, plan: tier.plan });
   }
-  recordAudit({ orgId: req.org!.id, userId: req.user!.id, action: 'agent.installed', entity: 'installed_agent', entityId: agent.id, meta: { template: t.slug } });
+  await recordAudit({ orgId: req.org!.id, userId: req.user!.id, action: 'agent.installed', entity: 'installed_agent', entityId: agent.id, meta: { template: t.slug } });
   json(res, 201, { agent: presentAgent(agent as unknown as Record<string, unknown>) });
 }));
 
@@ -110,6 +110,6 @@ export function presentAgent(a: Record<string, unknown>) {
 storeRouter.get('/installed', requireUser, requireOrg, asyncHandler(async (req, res) => {
   const kindParam = String(req.query.kind || '');
   const kind = kindParam === 'ai_agent' || kindParam === 'digital_employee' ? kindParam : undefined;
-  const items = listInstalledAgents(req.org!.id, kind).map((a) => presentAgent(a as unknown as Record<string, unknown>));
+  const items = (await listInstalledAgents(req.org!.id, kind)).map((a) => presentAgent(a as unknown as Record<string, unknown>));
   json(res, 200, { items });
 }));
