@@ -20,6 +20,12 @@ const CRM_ENTITY_REPOS: Record<string, ReturnType<typeof repo>> = {
 export interface WorkflowStep {
   type: 'condition' | 'create_task' | 'create_lead' | 'notify' | 'delegate_agent' | 'action' | 'delay' | 'update_record' | 'send_webhook' | 'request_approval' | 'call_api' | 'loop';
   steps?: WorkflowStep[]; times?: number;
+  // Graph-mode fields (visual builder): every node has an id and explicit
+  // links. `next` = follow after this node; `next_true`/`next_false` =
+  // condition branches. `x`/`y` are canvas positions (ignored at runtime).
+  // Workflows WITHOUT any links keep the legacy array-order execution.
+  id?: string; next?: string; next_true?: string; next_false?: string; entry?: boolean;
+  x?: number; y?: number;
   title?: string; message?: string; agent_id?: string; tool?: string; input?: Record<string, unknown>;
   ms?: number; ifCondition?: 'true' | 'false';
   check?: { source?: string; field?: string; op?: string; value?: unknown };
@@ -43,6 +49,105 @@ function evalCondition(ctxData: Record<string, unknown>, check: WorkflowStep['ch
     case 'exists': return actual !== undefined && actual !== null && actual !== '';
     default: return actual === expected;
   }
+}
+
+/* ---------------- Graph mode (explicit node links) ----------------
+ * A workflow is in graph mode when at least one step carries an `id` plus
+ * a link (`next` / `next_true` / `next_false`). Graph mode follows links
+ * instead of array order; repetition is expressed ONLY through bounded
+ * loop steps, never through link cycles (validation rejects cycles, and
+ * the executor has a hard cycle guard as defense in depth). */
+
+export function isGraphWorkflow(steps: WorkflowStep[]): boolean {
+  return Array.isArray(steps) && steps.some(
+    (s) => !!s && typeof s.id === 'string' && s.id !== '' &&
+      (typeof s.next === 'string' || typeof s.next_true === 'string' || typeof s.next_false === 'string'),
+  );
+}
+
+export function graphEntryId(steps: WorkflowStep[]): string | null {
+  const marked = steps.find((s) => !!s && s.entry === true && typeof s.id === 'string' && s.id !== '');
+  if (marked) return marked.id as string;
+  const first = steps.find((s) => !!s && typeof s.id === 'string' && s.id !== '');
+  return first ? (first.id as string) : null;
+}
+
+function graphLinksOf(s: WorkflowStep): string[] {
+  return [s.next, s.next_true, s.next_false].filter((v): v is string => typeof v === 'string' && v !== '');
+}
+
+/** Validate a graph-mode workflow definition. Returns [] for legacy
+ * (non-graph) step lists, which keep array-order execution semantics. */
+export function validateWorkflowGraph(steps: WorkflowStep[]): string[] {
+  if (!Array.isArray(steps)) return ['steps must be an array'];
+  if (!isGraphWorkflow(steps)) return [];
+  const errors: string[] = [];
+  if (steps.length > 200) errors.push(`workflow has ${steps.length} steps; graph mode allows at most 200`);
+  const byId = new Map<string, WorkflowStep>();
+  steps.forEach((s, i) => {
+    if (!s || typeof s.id !== 'string' || s.id === '') {
+      errors.push(`step ${i + 1} (${(s && s.type) || '?'}) is missing an id (required in graph mode)`);
+      return;
+    }
+    if (byId.has(s.id)) errors.push(`duplicate step id "${s.id}"`);
+    byId.set(s.id, s);
+  });
+  for (const s of byId.values()) {
+    for (const t of graphLinksOf(s)) {
+      if (t === s.id) errors.push(`step "${s.id}" links to itself`);
+      else if (!byId.has(t)) errors.push(`step "${s.id}" links to unknown step "${t}"`);
+    }
+    if (s.type === 'condition' && (!s.next_true || !s.next_false)) {
+      errors.push(`condition step "${s.id}" must link both next_true and next_false branches`);
+    }
+    if (s.type === 'loop' && (!Array.isArray(s.steps) || !s.steps.length)) {
+      errors.push(`loop step "${s.id}" has no child steps`);
+    }
+  }
+  // Cycle detection (iterative DFS with colors).
+  const color = new Map<string, number>(); // 1 = in stack, 2 = done
+  let cycle: string[] | null = null;
+  const visit = (start: string): void => {
+    const stack: Array<{ id: string; path: string[] }> = [{ id: start, path: [] }];
+    while (stack.length && !cycle) {
+      const top = stack[stack.length - 1];
+      if (color.get(top.id) === 2) { stack.pop(); continue; }
+      if (color.get(top.id) === 1) {
+        color.set(top.id, 2);
+        stack.pop();
+        continue;
+      }
+      color.set(top.id, 1);
+      const st = byId.get(top.id);
+      for (const t of st ? graphLinksOf(st) : []) {
+        if (!byId.has(t)) continue;
+        const c = color.get(t) ?? 0;
+        if (c === 1) { cycle = [...top.path, top.id, t]; return; }
+        if (c === 0) stack.push({ id: t, path: [...top.path, top.id] });
+      }
+    }
+  };
+  for (const id of byId.keys()) {
+    if ((color.get(id) ?? 0) === 0) visit(id);
+    if (cycle) break;
+  }
+  if (cycle) errors.push(`cycle detected: ${(cycle as string[]).join(' -> ')} (use a bounded loop step for repetition)`);
+  // Reachability from the entry node — unreachable nodes would never run.
+  const entry = graphEntryId(steps);
+  if (entry && byId.has(entry)) {
+    const seen = new Set<string>();
+    const stack = [entry];
+    while (stack.length) {
+      const id = stack.pop() as string;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const st = byId.get(id);
+      if (st) for (const t of graphLinksOf(st)) if (byId.has(t)) stack.push(t);
+    }
+    const unreachable = [...byId.keys()].filter((id) => !seen.has(id));
+    if (unreachable.length) errors.push(`unreachable step(s) from entry "${entry}": ${unreachable.join(', ')}`);
+  }
+  return errors;
 }
 
 async function executeStep(orgId: string, step: WorkflowStep, triggerData: Record<string, unknown>, conditionResult: boolean | null, runId = '', stepIndex = 0): Promise<{ ok: boolean; detail: string; suspended?: boolean; approvalId?: string }> {
@@ -164,7 +269,45 @@ export async function cancelWorkflowRun(orgId: string, runId: string): Promise<{
 
 export interface RunWorkflowOpts { idempotencyKey?: string }
 
-interface StepOutcome { status: string; log: Array<Record<string, unknown>>; suspendedAt?: number }
+interface StepOutcome { status: string; log: Array<Record<string, unknown>>; suspendedAt?: number ; suspendedNodeId?: string | null }
+
+interface LoopOutcome { ok: boolean; cancelled: boolean; timedOut: boolean; conditionResult: boolean | null }
+
+/** Execute a loop node's child steps a bounded number of times (1..25),
+ * reporting each iteration through onIteration. Shared by the legacy
+ * array executor and the graph executor so both modes log identically. */
+async function runLoopChildren(
+  orgId: string, step: WorkflowStep, triggerData: Record<string, unknown>, conditionResult: boolean | null,
+  runId: string, startedAt: number, timeoutMs: number,
+  onIteration: (iter: number, times: number, detail: string, okSoFar: boolean) => void,
+): Promise<LoopOutcome> {
+  const times = Math.min(Math.max(Math.floor(Number(step.times ?? 1)) || 1, 1), 25);
+  const childSteps = Array.isArray(step.steps) ? step.steps : [];
+  let loopOk = true;
+  let cancelled = false;
+  let timedOut = false;
+  let cond = conditionResult;
+  for (let iter = 1; iter <= times; iter++) {
+    if (activeRuns.get(runId)?.cancelled) { cancelled = true; loopOk = false; break; }
+    if (now() - startedAt > timeoutMs) { timedOut = true; loopOk = false; break; }
+    const iterLog: string[] = [];
+    for (const child of childSteps) {
+      if (child.type === 'loop') { iterLog.push('nested loops are not supported'); loopOk = false; continue; }
+      if (child.type === 'request_approval') { iterLog.push('approval steps cannot run inside loops (finish the loop, then request approval)'); loopOk = false; continue; }
+      try {
+        const r = await executeStep(orgId, child, triggerData, cond, runId, iter);
+        if (child.type === 'condition') cond = evalCondition(triggerData, child.check);
+        iterLog.push(`${child.type}: ${r.ok ? 'ok' : `FAILED — ${r.detail}`}`);
+        if (!r.ok) loopOk = false;
+      } catch (e) {
+        iterLog.push(`${child.type}: FAILED — ${e instanceof Error ? e.message : 'error'}`);
+        loopOk = false;
+      }
+    }
+    onIteration(iter, times, `iteration ${iter}/${times}: ${iterLog.join(' | ')}`, loopOk);
+  }
+  return { ok: loopOk && !cancelled && !timedOut, cancelled, timedOut, conditionResult: cond };
+}
 
 async function executeSteps(
   orgId: string, workflow: Workflow, runId: string, triggerData: Record<string, unknown>,
@@ -197,34 +340,18 @@ async function executeSteps(
       }
     }
     if (step.type === 'loop') {
-      const times = Math.min(Math.max(Math.floor(Number(step.times ?? 1)) || 1, 1), 25);
       const childSteps = Array.isArray(step.steps) ? step.steps : [];
       if (!childSteps.length) {
         status = 'failed';
         log.push({ step: i + 1, type: 'loop', status: 'failed', detail: 'Loop step has no child steps to repeat', at: now() });
         continue;
       }
-      let loopOk = true;
-      for (let iter = 1; iter <= times; iter++) {
-        if (activeRuns.get(runId)?.cancelled) { status = 'cancelled'; loopOk = false; break; }
-        if (now() - startedAt > timeoutMs) { status = 'timeout'; loopOk = false; break; }
-        const iterLog: string[] = [];
-        for (const child of childSteps) {
-          if (child.type === 'loop') { iterLog.push('nested loops are not supported'); loopOk = false; continue; }
-          if (child.type === 'request_approval') { iterLog.push('approval steps cannot run inside loops (finish the loop, then request approval)'); loopOk = false; continue; }
-          try {
-            const r = await executeStep(orgId, child, triggerData, conditionResult, runId, i);
-            if (child.type === 'condition') conditionResult = evalCondition(triggerData, child.check);
-            iterLog.push(`${child.type}: ${r.ok ? 'ok' : `FAILED — ${r.detail}`}`);
-            if (!r.ok) loopOk = false;
-          } catch (e) {
-            iterLog.push(`${child.type}: FAILED — ${e instanceof Error ? e.message : 'error'}`);
-            loopOk = false;
-          }
-        }
-        log.push({ step: i + 1, type: 'loop', status: loopOk ? 'success' : 'failed', detail: `iteration ${iter}/${times}: ${iterLog.join(' | ')}`, attempt: iter, at: now() });
-      }
-      if (!loopOk && status === 'success') status = 'failed';
+      const lr = await runLoopChildren(orgId, step, triggerData, conditionResult, runId, startedAt, timeoutMs,
+        (iter, _times, detail, okSoFar) => log.push({ step: i + 1, type: 'loop', status: okSoFar ? 'success' : 'failed', detail, attempt: iter, at: now() }));
+      conditionResult = lr.conditionResult;
+      if (lr.cancelled) status = 'cancelled';
+      else if (lr.timedOut) status = 'timeout';
+      else if (!lr.ok && status === 'success') status = 'failed';
       continue;
     }
     let lastErr = '';
@@ -259,6 +386,103 @@ async function executeSteps(
   return { status, log };
 }
 
+/** Graph-mode executor: follows explicit node links from the entry node.
+ * Condition nodes branch via next_true/next_false; loop nodes run their
+ * bounded children then follow `next`; approval nodes suspend with the
+ * next node id stored in the run context. A node without `next` is a
+ * terminal node: the run ends there (no implicit array-order fallthrough,
+ * which could otherwise create accidental cycles). Hard guards (500 executions / 50 visits per node)
+ * stop runaway graphs even if validation was bypassed. */
+async function executeGraphSteps(
+  orgId: string, workflow: Workflow, runId: string, triggerData: Record<string, unknown>,
+  startNodeId: string | null, initialLog: Array<Record<string, unknown>>, startedAt: number,
+): Promise<StepOutcome> {
+  const steps = jsonGet<WorkflowStep[]>(workflow.steps, []);
+  const byId = new Map<string, WorkflowStep>();
+  steps.forEach((st) => {
+    if (st && typeof st.id === 'string' && st.id !== '') byId.set(st.id, st);
+  });
+  const log = [...initialLog];
+  let seq = log.length;
+  let status = 'success';
+  const trigger = jsonGet<Record<string, unknown>>(workflow.trigger, {});
+  const timeoutMs = typeof trigger.timeoutMs === 'number' && trigger.timeoutMs > 0 ? Math.min(trigger.timeoutMs, 600000) : config.workflowTimeoutMs;
+  let current: string | null = startNodeId ?? graphEntryId(steps);
+  const visits = new Map<string, number>();
+  let executions = 0;
+  while (current) {
+    const nodeId: string = current;
+    const step = byId.get(nodeId);
+    if (!step) {
+      status = 'failed';
+      log.push({ step: ++seq, node: nodeId, type: '?', status: 'failed', detail: `Graph target "${nodeId}" not found — run stopped`, at: now() });
+      break;
+    }
+    if (activeRuns.get(runId)?.cancelled) { status = 'cancelled'; log.push({ step: ++seq, node: nodeId, type: step.type, status: 'cancelled', detail: 'Run cancelled by user', at: now() }); break; }
+    if (now() - startedAt > timeoutMs) { status = 'timeout'; log.push({ step: ++seq, node: nodeId, type: step.type, status: 'timeout', detail: `Run exceeded timeout of ${timeoutMs}ms`, at: now() }); break; }
+    executions++;
+    const visitsNow = (visits.get(nodeId) ?? 0) + 1;
+    visits.set(nodeId, visitsNow);
+    if (executions > 500 || visitsNow > 50) {
+      status = 'failed';
+      log.push({ step: ++seq, node: nodeId, type: step.type, status: 'failed', detail: 'Cycle guard tripped (too many executions) — possible graph loop; run stopped', at: now() });
+      break;
+    }
+    if (step.type === 'loop') {
+      const childSteps = Array.isArray(step.steps) ? step.steps : [];
+      if (!childSteps.length) {
+        status = 'failed';
+        log.push({ step: ++seq, node: nodeId, type: 'loop', status: 'failed', detail: 'Loop step has no child steps to repeat', at: now() });
+        current = step.next ?? null;
+        continue;
+      }
+      const lr = await runLoopChildren(orgId, step, triggerData, null, runId, startedAt, timeoutMs,
+        (iter, _times, detail, okSoFar) => { log.push({ step: ++seq, node: nodeId, type: 'loop', status: okSoFar ? 'success' : 'failed', detail, attempt: iter, at: now() }); });
+      if (lr.cancelled) { status = 'cancelled'; break; }
+      if (lr.timedOut) { status = 'timeout'; break; }
+      if (!lr.ok) status = 'failed';
+      current = step.next ?? null;
+      continue;
+    }
+    let ok = false;
+    let suspended = false;
+    let approvalNext: string | null = null;
+    let branchResult: boolean | null = null;
+    for (let attempt = 1; attempt <= 2 && !ok && !suspended; attempt++) {
+      try {
+        const r = await executeStep(orgId, step, triggerData, null, runId, seq + 1);
+        ok = r.ok;
+        if (r.suspended) {
+          suspended = true;
+          approvalNext = step.next ?? null;
+          log.push({ step: ++seq, node: nodeId, type: step.type, status: 'waiting_approval', detail: r.detail, approval_id: r.approvalId ?? null, attempt, at: now() });
+          break;
+        }
+        if (step.type === 'condition') branchResult = evalCondition(triggerData, step.check);
+        log.push({ step: ++seq, node: nodeId, type: step.type, status: r.ok ? 'success' : 'failed', detail: r.detail, attempt, at: now() });
+        if (!r.ok) status = 'failed';
+      } catch (e) {
+        ok = false;
+        status = 'failed';
+        log.push({ step: ++seq, node: nodeId, type: step.type, status: 'failed', detail: e instanceof Error ? e.message : 'error', attempt, at: now() });
+      }
+    }
+    if (suspended) return { status: 'waiting_approval', log, suspendedNodeId: approvalNext };
+    if (step.type === 'condition') {
+      const target = branchResult ? step.next_true : step.next_false;
+      if (!target) {
+        status = 'failed';
+        log.push({ step: ++seq, node: nodeId, type: 'condition', status: 'failed', detail: `Condition evaluated to ${branchResult === null ? 'unknown' : String(branchResult)} but its ${branchResult ? 'next_true' : 'next_false'} branch is not linked`, at: now() });
+        break;
+      }
+      current = target;
+      continue;
+    }
+    current = step.next ?? null;
+  }
+  return { status, log };
+}
+
 export async function runWorkflow(orgId: string, workflow: Workflow, triggerData: Record<string, unknown> = {}, opts: RunWorkflowOpts = {}): Promise<{ runId: string; status: string; log: unknown[] }> {
   const idempotencyKey = opts.idempotencyKey || (typeof triggerData.event_id === 'string' ? triggerData.event_id : undefined);
   if (idempotencyKey) {
@@ -275,11 +499,17 @@ export async function runWorkflow(orgId: string, workflow: Workflow, triggerData
   await getDb().prepare('INSERT INTO workflow_runs (id, org_id, workflow_id, status, trigger_data, log, started_at, idempotency_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
     .run(runId, orgId, workflow.id, 'running', jsonSet(triggerData), '[]', startedAt, idempotencyKey ?? null);
 
-  const outcome = await executeSteps(orgId, workflow, runId, triggerData, 0, [], null, startedAt);
+  const graph = isGraphWorkflow(jsonGet<WorkflowStep[]>(workflow.steps, []));
+  const outcome = graph
+    ? await executeGraphSteps(orgId, workflow, runId, triggerData, null, [], startedAt)
+    : await executeSteps(orgId, workflow, runId, triggerData, 0, [], null, startedAt);
   activeRuns.delete(runId);
-  if (outcome.status === 'waiting_approval' && outcome.suspendedAt !== undefined) {
+  if (outcome.status === 'waiting_approval' && (outcome.suspendedNodeId !== undefined || outcome.suspendedAt !== undefined)) {
+    const ctx = graph
+      ? { nextNodeId: outcome.suspendedNodeId ?? null }
+      : { nextStepIndex: (outcome.suspendedAt ?? 0) + 1, conditionResult: null };
     await getDb().prepare('UPDATE workflow_runs SET status = ?, log = ?, context = ?, finished_at = NULL WHERE id = ?')
-      .run('waiting_approval', jsonSet(outcome.log), jsonSet({ nextStepIndex: outcome.suspendedAt + 1, conditionResult: null }), runId);
+      .run('waiting_approval', jsonSet(outcome.log), jsonSet(ctx), runId);
   } else {
     await getDb().prepare('UPDATE workflow_runs SET status = ?, log = ?, finished_at = ? WHERE id = ?')
       .run(outcome.status, jsonSet(outcome.log), now(), runId);
@@ -295,21 +525,35 @@ export async function resumeWorkflowRun(orgId: string, runId: string, approved: 
   const workflowId = String(row.workflow_id || '');
   const workflow = await getWorkflow(orgId, workflowId);
   if (!workflow) return { ok: false, reason: 'Workflow not found.' };
-  const context = jsonGet<{ nextStepIndex?: number; conditionResult?: boolean | null }>(row.context, {});
+  const context = jsonGet<{ nextStepIndex?: number; conditionResult?: boolean | null; nextNodeId?: string | null }>(row.context, {});
   const log = jsonGet<Array<Record<string, unknown>>>(row.log, []);
+  const graphResume = 'nextNodeId' in context;
+  const resumeStepLabel = graphResume ? log.length + 1 : (context.nextStepIndex ?? 0);
   if (!approved) {
-    log.push({ step: (context.nextStepIndex ?? 0), type: 'request_approval', status: 'rejected', detail: 'Approval rejected by human — run stopped', at: now() });
+    log.push({ step: resumeStepLabel, type: 'request_approval', status: 'rejected', detail: 'Approval rejected by human — run stopped', at: now() });
     await getDb().prepare('UPDATE workflow_runs SET status = ?, log = ?, finished_at = ? WHERE id = ?').run('failed', jsonSet(log), now(), runId);
     return { ok: true, status: 'failed' };
   }
   const triggerData = jsonGet<Record<string, unknown>>(row.trigger_data, {});
   activeRuns.set(runId, { orgId, cancelled: false });
-  log.push({ step: context.nextStepIndex ?? 0, type: 'request_approval', status: 'approved', detail: 'Approval granted — resuming run', at: now() });
-  const outcome = await executeSteps(orgId, workflow, runId, triggerData, Number(context.nextStepIndex || 0), log, context.conditionResult ?? null, now());
+  log.push({ step: resumeStepLabel, type: 'request_approval', status: 'approved', detail: 'Approval granted — resuming run', at: now() });
+  if (graphResume && !context.nextNodeId) {
+    // The approval node was the last node of a graph run: nothing remains.
+    await getDb().prepare('UPDATE workflow_runs SET status = ?, log = ?, finished_at = ? WHERE id = ?').run('success', jsonSet(log), now(), runId);
+    activeRuns.delete(runId);
+    logger.info('workflow run resumed at end node', { orgId, workflowId, runId });
+    return { ok: true, status: 'success' };
+  }
+  const outcome = graphResume
+    ? await executeGraphSteps(orgId, workflow, runId, triggerData, context.nextNodeId ?? null, log, now())
+    : await executeSteps(orgId, workflow, runId, triggerData, Number(context.nextStepIndex || 0), log, context.conditionResult ?? null, now());
   activeRuns.delete(runId);
-  if (outcome.status === 'waiting_approval' && outcome.suspendedAt !== undefined) {
+  if (outcome.status === 'waiting_approval' && (outcome.suspendedNodeId !== undefined || outcome.suspendedAt !== undefined)) {
+    const ctx = graphResume
+      ? { nextNodeId: outcome.suspendedNodeId ?? null }
+      : { nextStepIndex: (outcome.suspendedAt ?? 0) + 1, conditionResult: null };
     await getDb().prepare('UPDATE workflow_runs SET status = ?, log = ?, context = ? WHERE id = ?')
-      .run('waiting_approval', jsonSet(outcome.log), jsonSet({ nextStepIndex: outcome.suspendedAt + 1, conditionResult: null }), runId);
+      .run('waiting_approval', jsonSet(outcome.log), jsonSet(ctx), runId);
   } else {
     await getDb().prepare('UPDATE workflow_runs SET status = ?, log = ?, finished_at = ? WHERE id = ?')
       .run(outcome.status, jsonSet(outcome.log), now(), runId);

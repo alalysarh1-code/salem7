@@ -6,7 +6,7 @@ import { badRequest, notFound, forbidden } from '../core/errors.js';
 import crypto from 'node:crypto';
 import { getDb } from '../core/db.js';
 import { listWorkflows, getWorkflow, createWorkflow, updateWorkflow, deleteWorkflow, listWorkflowRuns, listWorkflowVersions } from '../models/platform.js';
-import { runWorkflow, cancelWorkflowRun } from '../automation/engine.js';
+import { runWorkflow, cancelWorkflowRun, validateWorkflowGraph, type WorkflowStep } from '../automation/engine.js';
 import { recordAudit } from '../models/audit.js';
 import { jsonGet, jsonSet } from '../core/util.js';
 
@@ -31,6 +31,10 @@ const wfSchema = z.object({
 automationRouter.post('/workflows', ...write, asyncHandler(async (req, res) => {
   const parsed = wfSchema.safeParse(req.body);
   if (!parsed.success) throw badRequest('Workflow name is required', parsed.error.issues);
+  if (parsed.data.steps) {
+    const graphErrors = validateWorkflowGraph(parsed.data.steps as unknown as WorkflowStep[]);
+    if (graphErrors.length) throw badRequest('Invalid workflow graph', graphErrors);
+  }
   const w = await createWorkflow(req.org!.id, {
     name: parsed.data.name, description: parsed.data.description,
     trigger: parsed.data.trigger ?? {}, steps: parsed.data.steps ?? [], status: parsed.data.status ?? 'draft',
@@ -49,6 +53,10 @@ const patchSchema = wfSchema.partial();
 automationRouter.patch('/workflows/:id', ...write, asyncHandler(async (req, res) => {
   const parsed = patchSchema.safeParse(req.body);
   if (!parsed.success) throw badRequest('Invalid workflow update');
+  if (parsed.data.steps) {
+    const graphErrors = validateWorkflowGraph(parsed.data.steps as unknown as WorkflowStep[]);
+    if (graphErrors.length) throw badRequest('Invalid workflow graph', graphErrors);
+  }
   const patch: Record<string, unknown> = {};
   if (parsed.data.name !== undefined) patch.name = parsed.data.name;
   if (parsed.data.description !== undefined) patch.description = parsed.data.description;
