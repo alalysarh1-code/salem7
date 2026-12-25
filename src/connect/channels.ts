@@ -109,7 +109,7 @@ export async function sendEmailMessage(msg: OutboundEmail, transport?: ReturnTyp
 const emailAdapter: ChannelAdapter = {
   type: 'email',
   async send(_integration, to, text) {
-    return sendEmailMessage({ to, subject: 'ENJAZ FORCE message', text });
+    return await sendEmailMessage({ to, subject: 'ENJAZ FORCE message', text });
   },
 };
 

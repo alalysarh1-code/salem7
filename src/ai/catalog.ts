@@ -256,9 +256,9 @@ const TEMPLATES: Tpl[] = [
   },
 ];
 
-export function seedCatalog(): number {
+export async function seedCatalog(): Promise<number> {
   for (const t of TEMPLATES) {
-    upsertTemplate({
+    await upsertTemplate({
       slug: t.slug, name: t.name, name_ar: t.name_ar, category: t.category, sector: t.sector ?? 'general',
       summary: t.summary, summary_ar: t.summary_ar, job_description: t.job_description,
       responsibilities: JSON.stringify(t.responsibilities), system_instruction: t.system_instruction,
@@ -271,22 +271,22 @@ export function seedCatalog(): number {
   return TEMPLATES.length;
 }
 
-export function seedPlans(): void {
-  upsertPlan({
+export async function seedPlans(): Promise<void> {
+  await upsertPlan({
     slug: 'starter', name: 'Starter', name_ar: 'الأساسية', description: 'For small businesses getting started with a digital workforce.',
     price_monthly: 49, currency: 'USD', interval: 'month',
     features: JSON.stringify(['Up to 3 digital employees', '1,000 executions / month', 'CRM included', 'Web chat + 1 channel', 'Email support']),
     limits: JSON.stringify({ employees: 3, executions_monthly: 1000, channels: 2, seats: 5 }),
     trial_days: 14, status: 'active',
   });
-  upsertPlan({
+  await upsertPlan({
     slug: 'growth', name: 'Growth', name_ar: 'النمو', description: 'For growing companies running a full digital workforce across channels.',
     price_monthly: 149, currency: 'USD', interval: 'month',
     features: JSON.stringify(['Up to 15 digital employees', '10,000 executions / month', 'All channels incl. WhatsApp', 'Custom fields & workflows', 'Priority support']),
     limits: JSON.stringify({ employees: 15, executions_monthly: 10000, channels: 10, seats: 25 }),
     trial_days: 14, status: 'active',
   });
-  upsertPlan({
+  await upsertPlan({
     slug: 'enterprise', name: 'Enterprise', name_ar: 'المؤسسات', description: 'For enterprises needing scale, governance and dedicated support.',
     price_monthly: 499, currency: 'USD', interval: 'month',
     features: JSON.stringify(['Unlimited digital employees', 'Unlimited executions (fair use)', 'SSO-ready governance', 'Custom integrations & APIs', 'Dedicated success manager']),

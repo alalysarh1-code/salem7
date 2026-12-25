@@ -46,9 +46,9 @@ const CRM_TOOL_NAMES = new Set([
   'pricing_quote', 'generate_report', 'analyze_pipeline',
 ]);
 
-function updateExecution(id: string, patch: Record<string, unknown>): void {
+async function updateExecution(id: string, patch: Record<string, unknown>): Promise<void>{
   const cols = Object.keys(patch);
-  getDb().prepare(`UPDATE agent_executions SET ${cols.map((c) => `${c} = ?`).join(', ')} WHERE id = ?`)
+  await getDb().prepare(`UPDATE agent_executions SET ${cols.map((c) => `${c} = ?`).join(', ')} WHERE id = ?`)
     .run(...(cols.map((c) => patch[c]) as never[]), id);
 }
 
@@ -62,45 +62,45 @@ function updateExecution(id: string, patch: Record<string, unknown>): void {
 export async function runAgentMessage(input: RunInput): Promise<RunResult> {
   const started = Date.now();
   const ar = input.locale === 'ar';
-  const agent = getInstalledAgent(input.orgId, input.agentId);
+  const agent = await getInstalledAgent(input.orgId, input.agentId);
   if (!agent) {
     return { ok: false, status: 'agent_not_found', reply: '', intent: 'generic', confidence: 0, toolsUsed: [], blockedReason: 'Installed agent not found.' };
   }
-  const template = agent.template_id ? getTemplateById(agent.template_id) : undefined;
+  const template = agent.template_id ? await getTemplateById(agent.template_id) : undefined;
   const agentConfig = jsonGet<Record<string, unknown>>(agent.config, {});
   const permissions = jsonGet<string[]>(agent.permissions, []);
   const effectivePermissions = permissions.length ? permissions : jsonGet<string[]>(template?.permissions, []).length ? jsonGet<string[]>(template?.permissions, []) : ['*'];
   const templateTools = jsonGet<string[]>(template?.tools, []);
-  const thread = getOrCreateThread(input.orgId, agent.id, input.customerIdentifier || 'anonymous', input.channel || 'web');
-  addMessage(thread.id, input.orgId, 'user', input.text);
+  const thread = await getOrCreateThread(input.orgId, agent.id, input.customerIdentifier || 'anonymous', input.channel || 'web');
+  await addMessage(thread.id, input.orgId, 'user', input.text);
 
   // Budget guard (commercial usage limits)
   if (agent.monthly_budget > 0 && agent.used_budget >= agent.monthly_budget) {
     const reply = ar
       ? 'وصل هذا الموظف الرقمي إلى حده الشهري من الاستخدام. يرجى ترقية الخطة أو تعديل الميزانية من لوحة العمل.'
       : 'This digital employee has reached its monthly usage budget. Please upgrade the plan or adjust the budget from the Workforce dashboard.';
-    const executionId = recordExecution({
+    const executionId = await recordExecution({
       orgId: input.orgId, agentId: agent.id, threadId: thread.id, channel: input.channel,
       customerIdentifier: input.customerIdentifier, intent: 'budget_exceeded', input: input.text,
       output: reply, toolsUsed: [], status: 'budget_exceeded', cost: 0, tokens: 0, durationMs: Date.now() - started,
     });
-    addMessage(thread.id, input.orgId, 'assistant', reply);
+    await addMessage(thread.id, input.orgId, 'assistant', reply);
     return { ok: false, status: 'budget_exceeded', reply, intent: 'budget_exceeded', confidence: 1, executionId, threadId: thread.id, toolsUsed: [], blockedReason: 'Monthly budget exceeded.' };
   }
 
   // Plan-limit guard: org-level monthly execution cap from the subscribed plan.
-  const { limits } = getOrgPlanLimits(input.orgId);
+  const { limits } = await getOrgPlanLimits(input.orgId);
   const monthlyCap = typeof limits.executions_monthly === 'number' ? limits.executions_monthly : -1;
-  if (monthlyCap > 0 && countUsage(input.orgId, 'agent_executions') >= monthlyCap) {
+  if (monthlyCap > 0 && await countUsage(input.orgId, 'agent_executions') >= monthlyCap) {
     const reply = ar
       ? 'وصلت مؤسستك إلى حد التنفيذات الشهري ضمن خطتها الحالية. يرجى ترقية الخطة من قسم الفوترة لمتابعة العمل.'
       : 'Your organization has reached its monthly execution limit on the current plan. Please upgrade from Billing to continue.';
-    const executionId = recordExecution({
+    const executionId = await recordExecution({
       orgId: input.orgId, agentId: agent.id, threadId: thread.id, channel: input.channel,
       customerIdentifier: input.customerIdentifier, intent: 'plan_limit_exceeded', input: input.text,
       output: reply, toolsUsed: [], status: 'plan_limit_exceeded', cost: 0, tokens: 0, durationMs: Date.now() - started,
     });
-    addMessage(thread.id, input.orgId, 'assistant', reply);
+    await addMessage(thread.id, input.orgId, 'assistant', reply);
     return { ok: false, status: 'plan_limit_exceeded', reply, intent: 'plan_limit_exceeded', confidence: 1, executionId, threadId: thread.id, toolsUsed: [], blockedReason: 'Plan monthly execution limit reached.' };
   }
 
@@ -117,12 +117,12 @@ export async function runAgentMessage(input: RunInput): Promise<RunResult> {
     const reply = ar
       ? 'لا يمكنني تنفيذ هذا الطلب. يمكنني المساعدة في الطلبات والدعم والمواعيد والأسعار — كيف أخدمك؟'
       : "I can't process that request. I can help with orders, support, appointments and pricing — how may I assist?";
-    const executionId = recordExecution({
+    const executionId = await recordExecution({
       orgId: input.orgId, agentId: agent.id, threadId: thread.id, channel: input.channel,
       customerIdentifier: input.customerIdentifier, intent: 'security_blocked', input: input.text,
       output: reply, toolsUsed: [], status: 'blocked_injection', cost: 0, tokens: 0, durationMs: Date.now() - started,
     });
-    addMessage(thread.id, input.orgId, 'assistant', reply);
+    await addMessage(thread.id, input.orgId, 'assistant', reply);
     return { ok: false, status: 'blocked_injection', reply, intent: 'security_blocked', confidence: 1, executionId, threadId: thread.id, toolsUsed: [] };
   }
 
@@ -145,7 +145,7 @@ export async function runAgentMessage(input: RunInput): Promise<RunResult> {
   // FAQ fallback always has a knowledge attempt
   if (!plan.length) plan = [{ tool: 'knowledge_search', input: { query: input.text } }];
 
-  const executionId = recordExecution({
+  const executionId = await recordExecution({
     orgId: input.orgId, agentId: agent.id, threadId: thread.id, channel: input.channel,
     customerIdentifier: input.customerIdentifier, intent: analysis.intent, input: input.text,
     output: null, toolsUsed: [], status: 'running', cost: 0, tokens: 0, durationMs: 0,
@@ -180,7 +180,7 @@ export async function runAgentMessage(input: RunInput): Promise<RunResult> {
     ? (agentConfig.instructions as string)
     : (template?.system_instruction ?? null);
   // Conversation context for the LLM path (rules engine stays deterministic).
-  const history = listRecentMessages(thread.id, input.orgId, 9)
+  const history = (await listRecentMessages(thread.id, input.orgId, 9))
     .slice(0, -1)
     .map((m) => ({ role: String(m.role || 'user'), content: String(m.content || '') }));
   const polished = await polishWithMeta({
@@ -201,25 +201,25 @@ export async function runAgentMessage(input: RunInput): Promise<RunResult> {
     status, cost, tokens, duration_ms: duration,
     provider: polished.providerUsed, model: polished.modelUsed,
   });
-  addMessage(thread.id, input.orgId, 'assistant', reply);
-  addUsedBudget(input.orgId, agent.id, cost);
-  recordUsage(input.orgId, 'agent_executions', 1, cost);
-  recordUsage(input.orgId, 'ai_tokens', tokens, 0);
+  await addMessage(thread.id, input.orgId, 'assistant', reply);
+  await addUsedBudget(input.orgId, agent.id, cost);
+  await recordUsage(input.orgId, 'agent_executions', 1, cost);
+  await recordUsage(input.orgId, 'ai_tokens', tokens, 0);
 
   // Tenant-scoped agent memory (policy: agentConfig.memory_enabled === false disables)
   const memoryEnabled = agentConfig.memory_enabled !== false;
   if (memoryEnabled) {
-    const counts = (getMemory(input.orgId, agent.id, 'intent_counts') as Record<string, number>) || {};
+    const counts = (await getMemory(input.orgId, agent.id, 'intent_counts') as Record<string, number>) || {};
     counts[analysis.intent] = (counts[analysis.intent] || 0) + 1;
-    setMemory(input.orgId, agent.id, 'intent_counts', counts);
-    setMemory(input.orgId, agent.id, 'last_intent', analysis.intent);
+    await setMemory(input.orgId, agent.id, 'intent_counts', counts);
+    await setMemory(input.orgId, agent.id, 'last_intent', analysis.intent);
   }
   const linked = results.find((r) => r.data?.contact_id);
   if (linked?.data?.contact_id) {
-    getDb().prepare('UPDATE agent_threads SET crm_contact_id = ? WHERE id = ?').run(String(linked.data.contact_id), thread.id);
+    await getDb().prepare('UPDATE agent_threads SET crm_contact_id = ? WHERE id = ?').run(String(linked.data.contact_id), thread.id);
   }
   if (input.actorUserId) {
-    recordAudit({ orgId: input.orgId, userId: input.actorUserId, action: 'agent.execute', entity: 'installed_agent', entityId: agent.id, meta: { intent: analysis.intent, tools: results.map((r) => r.tool), provider: polished.providerUsed, model: polished.modelUsed } });
+    await recordAudit({ orgId: input.orgId, userId: input.actorUserId, action: 'agent.execute', entity: 'installed_agent', entityId: agent.id, meta: { intent: analysis.intent, tools: results.map((r) => r.tool), provider: polished.providerUsed, model: polished.modelUsed } });
   }
   logger.info('agent execution complete', { orgId: input.orgId, agentId: agent.id, intent: analysis.intent, status, tools: results.length });
   // Automation trigger: a handled customer message is a first-class event
@@ -234,7 +234,7 @@ export async function runAgentMessage(input: RunInput): Promise<RunResult> {
 
 /** Execute a previously approved tool call (invoked when a human approves a sensitive action). */
 export async function executeApprovedTool(input: { orgId: string; agentId: string; tool: string; toolInput: Record<string, unknown>; actorUserId: string }): Promise<ToolResult> {
-  const agent: InstalledAgent | undefined = getInstalledAgent(input.orgId, input.agentId);
+  const agent: InstalledAgent | undefined = await getInstalledAgent(input.orgId, input.agentId);
   if (!agent) return { ok: false, tool: input.tool, error: 'Agent not found.' };
   const permissions = jsonGet<string[]>(agent.permissions, []);
   const ctx: ToolContext = {
@@ -242,7 +242,7 @@ export async function executeApprovedTool(input: { orgId: string; agentId: strin
     customerIdentifier: '', channel: 'internal', actorUserId: input.actorUserId,
     permissions: permissions.length ? permissions : ['*'], config: jsonGet(agent.config, {}),
   };
-  return executeTool(ctx, input.tool, input.toolInput, { bypassApproval: true });
+  return await executeTool(ctx, input.tool, input.toolInput, { bypassApproval: true });
 }
 
 /* ---------------- Internal AI Agent tasks ----------------
@@ -272,22 +272,22 @@ export async function runAgentTask(input: {
 }): Promise<TaskResult> {
   const started = Date.now();
   const ar = input.locale === 'ar';
-  const agent = getInstalledAgent(input.orgId, input.agentId);
+  const agent = await getInstalledAgent(input.orgId, input.agentId);
   if (!agent) {
     return { ok: false, status: 'agent_not_found', summary: '', steps: [], blockedReason: 'Installed agent not found.' };
   }
   if (agent.status !== 'activated') {
     return { ok: false, status: 'agent_inactive', summary: '', steps: [], blockedReason: `Agent is not activated (status: ${agent.status}). Activate it before running internal tasks.` };
   }
-  const template = agent.template_id ? getTemplateById(agent.template_id) : undefined;
+  const template = agent.template_id ? await getTemplateById(agent.template_id) : undefined;
   const agentConfig = jsonGet<Record<string, unknown>>(agent.config, {});
   const permissions = jsonGet<string[]>(agent.permissions, []);
   const effectivePermissions = permissions.length ? permissions : jsonGet<string[]>(template?.permissions, []).length ? jsonGet<string[]>(template?.permissions, []) : ['*'];
-  const thread = getOrCreateThread(input.orgId, agent.id, 'ai-agent-task', 'internal');
-  addMessage(thread.id, input.orgId, 'user', input.objective);
+  const thread = await getOrCreateThread(input.orgId, agent.id, 'ai-agent-task', 'internal');
+  await addMessage(thread.id, input.orgId, 'user', input.objective);
 
   const plan = planForObjective(input.objective);
-  const executionId = recordExecution({
+  const executionId = await recordExecution({
     orgId: input.orgId, agentId: agent.id, threadId: thread.id, channel: 'internal',
     customerIdentifier: 'ai-agent-task', intent: 'internal_task', input: input.objective,
     output: null, toolsUsed: [], status: 'running', cost: 0, tokens: 0, durationMs: 0,
@@ -345,10 +345,10 @@ export async function runAgentTask(input: {
     tools_used: JSON.stringify(steps.map((s) => ({ tool: s.tool, ok: s.ok, pendingApproval: !!s.pendingApproval, error: s.error ?? null }))),
     status, duration_ms: duration, provider: polished.providerUsed, model: polished.modelUsed,
   });
-  addMessage(thread.id, input.orgId, 'assistant', polished.text);
-  recordUsage(input.orgId, 'agent_executions', 1, 0);
+  await addMessage(thread.id, input.orgId, 'assistant', polished.text);
+  await recordUsage(input.orgId, 'agent_executions', 1, 0);
   if (input.actorUserId) {
-    recordAudit({ orgId: input.orgId, userId: input.actorUserId, action: 'agent.task', entity: 'installed_agent', entityId: agent.id, meta: { objective: input.objective, steps: steps.map((s) => s.tool), status } });
+    await recordAudit({ orgId: input.orgId, userId: input.actorUserId, action: 'agent.task', entity: 'installed_agent', entityId: agent.id, meta: { objective: input.objective, steps: steps.map((s) => s.tool), status } });
   }
   logger.info('agent task complete', { orgId: input.orgId, agentId: agent.id, status, steps: steps.length });
   return { ok: status !== 'partial_failure', status, summary: polished.text, executionId, threadId: thread.id, steps };

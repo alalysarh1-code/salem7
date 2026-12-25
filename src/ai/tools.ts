@@ -54,12 +54,12 @@ function shortRef(prefix: string): string {
   return `${prefix}-${new Date().toISOString().slice(2, 10).replace(/-/g, '')}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
 }
 
-function findContactByIdentifier(orgId: string, identifier: string) {
+async function findContactByIdentifier(orgId: string, identifier: string): Promise<Record<string, unknown> | undefined> {
   const clean = (identifier || '').trim();
   if (!clean) return undefined;
-  const byEmail = contactsRepo.list(orgId, { search: clean, limit: 5 }).find((c) => String(c.email || '') === clean);
+  const byEmail = (await contactsRepo.list(orgId, { search: clean, limit: 5 })).find((c) => String(c.email || '') === clean);
   if (byEmail) return byEmail;
-  const hits = contactsRepo.list(orgId, { search: clean, limit: 5 });
+  const hits = await contactsRepo.list(orgId, { search: clean, limit: 5 });
   return hits[0];
 }
 
@@ -70,7 +70,7 @@ const knowledgeSearch: ToolDef = {
   schema: z.object({ query: z.string().min(1) }),
   async handler(ctx, input) {
     const query = String(input.query || '');
-    const keywordHits = searchKnowledgeSources(ctx.orgId, ctx.agentId, query, 5);
+    const keywordHits = await searchKnowledgeSources(ctx.orgId, ctx.agentId, query, 5);
     // Semantic layer (when an embeddings provider is configured): rank by
     // cosine similarity, then blend with keyword hits so nothing is lost.
     let hits = keywordHits;
@@ -78,7 +78,7 @@ const knowledgeSearch: ToolDef = {
     if (embeddingsConfigured()) {
       const qEmb = await embedText(query);
       if (qEmb) {
-        const semHits = semanticSearchKnowledge(ctx.orgId, ctx.agentId, query, qEmb, 5);
+        const semHits = await semanticSearchKnowledge(ctx.orgId, ctx.agentId, query, qEmb, 5);
         if (semHits.length) {
           semantic = true;
           const seen = new Set<string>();
@@ -106,7 +106,7 @@ const crmSearchContacts: ToolDef = {
   permission: 'crm:read',
   schema: z.object({ query: z.string().min(1) }),
   async handler(ctx, input) {
-    const rows = contactsRepo.list(ctx.orgId, { search: String(input.query), limit: 5 });
+    const rows = await contactsRepo.list(ctx.orgId, { search: String(input.query), limit: 5 });
     return { ok: true, tool: 'crm_search_contacts', data: { count: rows.length, contacts: rows.map((r) => ({ id: r.id, name: `${r.first_name ?? ''} ${r.last_name ?? ''}`.trim(), email: r.email, phone: r.phone, company: r.company })) } };
   },
 };
@@ -117,7 +117,7 @@ const crmCreateContact: ToolDef = {
   permission: 'crm:write',
   schema: z.object({ first_name: z.string().optional(), last_name: z.string().optional(), email: z.string().optional(), phone: z.string().optional(), company: z.string().optional() }),
   async handler(ctx, input) {
-    const created = contactsRepo.create(ctx.orgId, {
+    const created = await contactsRepo.create(ctx.orgId, {
       first_name: input.first_name ?? null, last_name: input.last_name ?? null,
       email: input.email ?? null, phone: input.phone ?? ctx.customerIdentifier ?? null,
       company: input.company ?? null, lifecycle_stage: 'lead', owner_id: null,
@@ -132,11 +132,11 @@ const crmCreateLead: ToolDef = {
   permission: 'crm:write',
   schema: z.object({ source: z.string().optional(), notes: z.string().optional(), score: z.number().optional() }),
   async handler(ctx, input) {
-    let contact = findContactByIdentifier(ctx.orgId, ctx.customerIdentifier);
+    let contact = await findContactByIdentifier(ctx.orgId, ctx.customerIdentifier);
     if (!contact) {
-      contact = contactsRepo.create(ctx.orgId, { phone: ctx.customerIdentifier || null, lifecycle_stage: 'lead' });
+      contact = await contactsRepo.create(ctx.orgId, { phone: ctx.customerIdentifier || null, lifecycle_stage: 'lead' });
     }
-    const lead = leadsRepo.create(ctx.orgId, {
+    const lead = await leadsRepo.create(ctx.orgId, {
       contact_id: contact.id, status: 'new', score: typeof input.score === 'number' ? input.score : 55,
       source: input.source ?? ctx.channel, notes: input.notes ?? null,
     });
@@ -150,9 +150,9 @@ const crmCreateTicket: ToolDef = {
   permission: 'tickets:create',
   schema: z.object({ subject: z.string().min(1), description: z.string().optional(), priority: z.string().optional() }),
   async handler(ctx, input) {
-    const contact = findContactByIdentifier(ctx.orgId, ctx.customerIdentifier);
+    const contact = await findContactByIdentifier(ctx.orgId, ctx.customerIdentifier);
     const number = shortRef('SUP');
-    const ticket = ticketsRepo.create(ctx.orgId, {
+    const ticket = await ticketsRepo.create(ctx.orgId, {
       number, contact_id: contact?.id ?? null, subject: String(input.subject),
       description: input.description ?? null, status: 'open',
       priority: input.priority ?? 'normal', channel: ctx.channel || 'other',
@@ -168,12 +168,12 @@ const crmScheduleAppointment: ToolDef = {
   schema: z.object({ title: z.string().min(1), due_date: z.string().optional(), description: z.string().optional() }),
   async handler(ctx, input) {
     const due = input.due_date ? Date.parse(String(input.due_date)) : now() + 24 * 60 * 60 * 1000;
-    const task = tasksRepo.create(ctx.orgId, {
+    const task = await tasksRepo.create(ctx.orgId, {
       title: String(input.title), description: input.description ?? null,
       status: 'open', priority: 'normal', due_date: Number.isFinite(due) ? due : now() + 24 * 60 * 60 * 1000,
       related_type: 'appointment',
     });
-    activitiesRepo.create(ctx.orgId, { type: 'appointment', subject: String(input.title), body: input.description ?? null, owner_id: ctx.actorUserId ?? null });
+    await activitiesRepo.create(ctx.orgId, { type: 'appointment', subject: String(input.title), body: input.description ?? null, owner_id: ctx.actorUserId ?? null });
     return { ok: true, tool: 'crm_schedule_appointment', data: { task_id: task.id, due_date: task.due_date } };
   },
 };
@@ -185,7 +185,7 @@ const crmCreateTask: ToolDef = {
   schema: z.object({ title: z.string().min(1), description: z.string().optional(), due_date: z.string().optional(), priority: z.string().optional() }),
   async handler(ctx, input) {
     const due = input.due_date ? Date.parse(String(input.due_date)) : undefined;
-    const task = tasksRepo.create(ctx.orgId, {
+    const task = await tasksRepo.create(ctx.orgId, {
       title: String(input.title), description: input.description ?? null, status: 'open',
       priority: input.priority ?? 'normal', due_date: due && Number.isFinite(due) ? due : null,
     });
@@ -200,8 +200,8 @@ const crmGetOrderStatus: ToolDef = {
   schema: z.object({ query: z.string().optional() }),
   async handler(ctx, input) {
     const q = String(input.query || ctx.customerIdentifier || '');
-    const opps = opportunitiesRepo.list(ctx.orgId, { search: q, limit: 5 });
-    const quotes = quotationsRepo.list(ctx.orgId, { search: q, limit: 5 });
+    const opps = await opportunitiesRepo.list(ctx.orgId, { search: q, limit: 5 });
+    const quotes = await quotationsRepo.list(ctx.orgId, { search: q, limit: 5 });
     return {
       ok: true, tool: 'crm_get_order_status',
       data: {
@@ -218,8 +218,8 @@ const crmCreateOpportunity: ToolDef = {
   permission: 'crm:write',
   schema: z.object({ name: z.string().min(1), amount: z.number().optional(), stage: z.string().optional() }),
   async handler(ctx, input) {
-    const contact = findContactByIdentifier(ctx.orgId, ctx.customerIdentifier);
-    const opp = opportunitiesRepo.create(ctx.orgId, {
+    const contact = await findContactByIdentifier(ctx.orgId, ctx.customerIdentifier);
+    const opp = await opportunitiesRepo.create(ctx.orgId, {
       name: String(input.name), amount: typeof input.amount === 'number' ? input.amount : 0,
       stage: input.stage ?? 'qualification', probability: 20, contact_id: contact?.id ?? null,
     });
@@ -234,16 +234,16 @@ const crmUpdateLead: ToolDef = {
   sensitive: true,
   schema: z.object({ lead_id: z.string().optional(), query: z.string().optional(), status: z.string().optional(), notes: z.string().optional() }),
   async handler(ctx, input) {
-    let lead = input.lead_id ? leadsRepo.get(ctx.orgId, String(input.lead_id)) : undefined;
+    let lead = input.lead_id ? await leadsRepo.get(ctx.orgId, String(input.lead_id)) : undefined;
     if (!lead && input.query) {
-      const contact = findContactByIdentifier(ctx.orgId, String(input.query));
+      const contact = await findContactByIdentifier(ctx.orgId, String(input.query));
       if (contact) {
-        const rows = leadsRepo.list(ctx.orgId, { limit: 50 });
+        const rows = await leadsRepo.list(ctx.orgId, { limit: 50 });
         lead = rows.find((l) => l.contact_id === contact.id);
       }
     }
     if (!lead) return { ok: false, tool: 'crm_update_lead', error: 'Lead not found for the supplied reference.' };
-    const updated = leadsRepo.update(ctx.orgId, String(lead.id), { status: input.status ?? lead.status, notes: input.notes ?? lead.notes });
+    const updated = await leadsRepo.update(ctx.orgId, String(lead.id), { status: input.status ?? lead.status, notes: input.notes ?? lead.notes });
     return { ok: true, tool: 'crm_update_lead', data: { lead_id: updated?.id, status: updated?.status } };
   },
 };
@@ -254,7 +254,7 @@ const pricingQuote: ToolDef = {
   permission: 'crm:read',
   schema: z.object({ query: z.string().min(1), quantity: z.number().optional() }),
   async handler(ctx, input) {
-    const rows = productsRepo.list(ctx.orgId, { search: String(input.query), limit: 5 });
+    const rows = await productsRepo.list(ctx.orgId, { search: String(input.query), limit: 5 });
     const qty = typeof input.quantity === 'number' && input.quantity > 0 ? input.quantity : 1;
     const items = rows.map((p) => ({ product_id: p.id, name: p.name, price: p.price, quantity: qty, line_total: Number(p.price || 0) * qty }));
     const total = items.reduce((a, i) => a + i.line_total, 0);
@@ -269,11 +269,11 @@ const generateReport: ToolDef = {
   schema: z.object({ scope: z.string().optional() }),
   async handler(ctx, input) {
     const data = {
-      contacts: contactsRepo.count(ctx.orgId), leads: leadsRepo.count(ctx.orgId),
-      open_tickets: ticketsRepo.count(ctx.orgId, { status: 'open' }),
-      open_tasks: tasksRepo.count(ctx.orgId, { status: 'open' }),
-      opportunities: opportunitiesRepo.count(ctx.orgId),
-      companies: companiesRepo.count(ctx.orgId),
+      contacts: await contactsRepo.count(ctx.orgId), leads: await leadsRepo.count(ctx.orgId),
+      open_tickets: await ticketsRepo.count(ctx.orgId, { status: 'open' }),
+      open_tasks: await tasksRepo.count(ctx.orgId, { status: 'open' }),
+      opportunities: await opportunitiesRepo.count(ctx.orgId),
+      companies: await companiesRepo.count(ctx.orgId),
     };
     return { ok: true, tool: 'generate_report', data: { scope: input.scope ?? 'summary', ...data } };
   },
@@ -285,11 +285,11 @@ const escalate: ToolDef = {
   permission: 'approvals:request',
   schema: z.object({ reason: z.string().optional(), summary: z.string().optional() }),
   async handler(ctx, input) {
-    const approvalId = createApproval(ctx.orgId, ctx.agentId, null, 'human_escalation', {
+    const approvalId = await createApproval(ctx.orgId, ctx.agentId, null, 'human_escalation', {
       reason: input.reason ?? 'Customer requested a human', summary: input.summary ?? null,
       customer: ctx.customerIdentifier, channel: ctx.channel,
     });
-    tasksRepo.create(ctx.orgId, {
+    await tasksRepo.create(ctx.orgId, {
       title: `Human follow-up required (${ctx.agentName})`,
       description: String(input.summary ?? input.reason ?? 'Escalated conversation'), status: 'open', priority: 'high',
     });
@@ -309,7 +309,7 @@ const sendEmail: ToolDef = {
     const body = String(input.body);
     const delivery = await sendEmailMessage({ to, subject, text: body });
     if (!delivery.delivered) {
-      activitiesRepo.create(ctx.orgId, {
+      await activitiesRepo.create(ctx.orgId, {
         type: 'email_not_sent', subject, body,
         related_type: 'email_failed', owner_id: ctx.actorUserId ?? null,
       });
@@ -319,7 +319,7 @@ const sendEmail: ToolDef = {
         data: { to, subject, delivery: delivery.status === 'pending_credentials' ? 'not_sent_no_provider' : 'send_failed' },
       };
     }
-    activitiesRepo.create(ctx.orgId, {
+    await activitiesRepo.create(ctx.orgId, {
       type: 'email', subject, body,
       related_type: 'email_outbound', owner_id: ctx.actorUserId ?? null,
     });
@@ -338,13 +338,13 @@ const generateDocument: ToolDef = {
   async handler(ctx, input) {
     const title = String(input.title);
     const counts = {
-      contacts: contactsRepo.count(ctx.orgId),
-      companies: companiesRepo.count(ctx.orgId),
-      leads: leadsRepo.count(ctx.orgId),
-      opportunities: opportunitiesRepo.count(ctx.orgId),
-      open_tickets: ticketsRepo.count(ctx.orgId, { status: 'open' }),
-      open_tasks: tasksRepo.count(ctx.orgId, { status: 'open' }),
-      products: productsRepo.count(ctx.orgId),
+      contacts: await contactsRepo.count(ctx.orgId),
+      companies: await companiesRepo.count(ctx.orgId),
+      leads: await leadsRepo.count(ctx.orgId),
+      opportunities: await opportunitiesRepo.count(ctx.orgId),
+      open_tickets: await ticketsRepo.count(ctx.orgId, { status: 'open' }),
+      open_tasks: await tasksRepo.count(ctx.orgId, { status: 'open' }),
+      products: await productsRepo.count(ctx.orgId),
     };
     const lines = [
       `# ${title}`,
@@ -369,7 +369,7 @@ const generateDocument: ToolDef = {
     const fullPath = path.join(dir, filename);
     fs.writeFileSync(fullPath, content, 'utf8');
     const sha256 = crypto.createHash('sha256').update(content).digest('hex');
-    activitiesRepo.create(ctx.orgId, {
+    await activitiesRepo.create(ctx.orgId, {
       type: 'document', subject: title, body: `Document generated at documents/${orgSegment}/${filename} (sha256 ${sha256.slice(0, 16)}…)`,
       related_type: 'generated_document', owner_id: ctx.actorUserId ?? null,
     });
@@ -386,7 +386,7 @@ const analyzePipeline: ToolDef = {
   permission: 'report:generate',
   schema: z.object({}).passthrough(),
   async handler(ctx) {
-    const board = pipelineBoard(ctx.orgId);
+    const board = await pipelineBoard(ctx.orgId);
     const all = board.columns.flatMap((c) => c.items) as Array<Record<string, unknown>>;
     const ts = now();
     const closedRe = /(closed|won|lost|dropped)/i;
@@ -427,14 +427,14 @@ const crmUpdateOpportunity: ToolDef = {
     close_date: z.number().optional(),
   }).passthrough(),
   async handler(ctx, input) {
-    const opp = opportunitiesRepo.get(ctx.orgId, String(input.opportunity_id));
+    const opp = await opportunitiesRepo.get(ctx.orgId, String(input.opportunity_id));
     if (!opp) return { ok: false, tool: 'crm_update_opportunity', error: 'Opportunity not found in this workspace.' };
     const patch: Record<string, unknown> = {};
     for (const f of ['stage', 'probability', 'amount', 'forecast_category', 'close_date']) {
       if (input[f] !== undefined) patch[f] = input[f];
     }
     if (!Object.keys(patch).length) return { ok: false, tool: 'crm_update_opportunity', error: 'No updatable fields supplied.' };
-    const updated = opportunitiesRepo.update(ctx.orgId, String(input.opportunity_id), patch);
+    const updated = await opportunitiesRepo.update(ctx.orgId, String(input.opportunity_id), patch);
     return { ok: true, tool: 'crm_update_opportunity', data: { opportunity_id: updated?.id, stage: updated?.stage, probability: updated?.probability } };
   },
 };
@@ -482,8 +482,8 @@ export async function executeTool(ctx: ToolContext, toolName: string, rawInput: 
   }
   const autoApprove = Array.isArray(ctx.config.autoApproveTools) && (ctx.config.autoApproveTools as string[]).includes(toolName);
   if (tool.sensitive && !autoApprove && !opts.bypassApproval) {
-    const approvalId = createApproval(ctx.orgId, ctx.agentId, opts.executionId ?? null, 'tool_execution', { tool: toolName, input: parsed.data });
-    tasksRepo.create(ctx.orgId, { title: `Approval required: ${toolName} by ${ctx.agentName}`, status: 'open', priority: 'high' });
+    const approvalId = await createApproval(ctx.orgId, ctx.agentId, opts.executionId ?? null, 'tool_execution', { tool: toolName, input: parsed.data });
+    await tasksRepo.create(ctx.orgId, { title: `Approval required: ${toolName} by ${ctx.agentName}`, status: 'open', priority: 'high' });
     return { ok: true, tool: toolName, pendingApproval: true, approvalId, data: { approval_id: approvalId } };
   }
   try {
